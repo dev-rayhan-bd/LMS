@@ -42,7 +42,14 @@ const uploadImage = async (
 
     // Construct the public S3 URL
     return `https://${config.aws_s3_bucket_name}.s3.${config.aws_s3_region}.amazonaws.com/${fileName}`;
-  } catch (error) {
+  } catch (error: any) {
+    console.error('❌ S3 Upload Error:', {
+      message: error?.message,
+      code: error?.Code || error?.code,
+      statusCode: error?.$metadata?.httpStatusCode,
+      bucket: config.aws_s3_bucket_name,
+      region: config.aws_s3_region,
+    });
     throw new AppError(
       httpStatus.INTERNAL_SERVER_ERROR,
       'AWS S3 Upload Failed',
