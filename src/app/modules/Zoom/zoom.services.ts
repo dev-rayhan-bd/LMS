@@ -29,7 +29,7 @@ const exchangeCodeForToken = async (userId: string, code: string) => {
 // token auto refresh logic when access token is about to expire (within 5 minutes) or already expired
 const getValidAccessToken = async (userId: string) => {
   const user = await UserModel.findById(userId);
-  if (!user || !user.zoomRefreshToken) throw new AppError(httpStatus.UNAUTHORIZED, "Zoom not connected");
+  if (!user || !user.zoomRefreshToken) throw new AppError(httpStatus.BAD_REQUEST, "Zoom not connected. Please connect your Zoom account first.");
 
   //if access token is still valid for more than 5 minutes, return it
   if (user.zoomTokenExpiresAt && user.zoomTokenExpiresAt > new Date(Date.now() + 5 * 60 * 1000)) {
@@ -55,7 +55,7 @@ const getValidAccessToken = async (userId: string) => {
     await UserModel.findByIdAndUpdate(userId, {
       isZoomConnected: false,
     });
-    throw new AppError(httpStatus.UNAUTHORIZED, "Zoom session expired or invalid. Please reconnect your Zoom account.");
+    throw new AppError(httpStatus.BAD_REQUEST, "Zoom session expired or invalid. Please reconnect your Zoom account.");
   }
 };
 
