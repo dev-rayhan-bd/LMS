@@ -22,6 +22,7 @@ export interface TUser {
   };
 
   status: string;
+  statusBeforeBlock?: string | null;
   fcmToken: string;
   passwordChangedAt?: Date;
   passwordResetAllowedUntil?: Date | null;

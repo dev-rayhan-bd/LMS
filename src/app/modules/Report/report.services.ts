@@ -1041,6 +1041,17 @@ const getDetailedTabularReport = async (courseId: string, searchTerm: unknown = 
 
   const allTasks = await TaskModel.find({ course: courseId });
   const homeworkTaskIds = new Set(allTasks.filter(t => t.type === 'homework').map(t => t._id.toString()));
+  // Same rule as the other reports: a homework counts once it is due or submitted.
+  const nowTab = new Date();
+  const dueHomeworkIds = new Set(
+    allTasks
+      .filter((t) => {
+        if (t.type !== 'homework') return false;
+        const end = parseTaskDateTime(t.endDate, t.endTime);
+        return end !== null && nowTab > end;
+      })
+      .map((t) => t._id.toString())
+  );
   const examTaskIds = new Set(allTasks.filter(t => t.type === 'exam').map(t => t._id.toString()));
 
   const allAttendance = await AttendanceModel.find({ class: { $in: classIds } });
@@ -1050,9 +1061,12 @@ const getDetailedTabularReport = async (courseId: string, searchTerm: unknown = 
     const sId = student._id.toString();
     const attCount = allAttendance.filter(a => a.student?.toString() === sId && (a.status === 'on time' || a.status === 'late')).length;
     const studentSubs = allSubmissions.filter(s => s.student?.toString() === sId);
-    const studentHwCount = new Set(
+    const submittedHw = new Set(
       studentSubs.filter(s => homeworkTaskIds.has(s.task.toString())).map(s => s.task.toString())
-    ).size;
+    );
+    const studentHwCount = submittedHw.size;
+    const countedHw = new Set([...dueHomeworkIds, ...submittedHw]).size;
+    const pendingHw = [...dueHomeworkIds].filter((id) => !submittedHw.has(id)).length;
     const examMarks = studentSubs.filter(s => s.isMarked && examTaskIds.has(s.task.toString()));
     const avgExam = examMarks.length > 0
       ? Math.round(examMarks.reduce((a, b) => a + submissionPercentage(b), 0) / examMarks.length)
@@ -1061,8 +1075,8 @@ const getDetailedTabularReport = async (courseId: string, searchTerm: unknown = 
     return {
       studentName: student.fullName,
       attendance: `${String(attCount).padStart(2, '0')}/${String(totalClasses).padStart(2, '0')} (${totalClasses > 0 ? Math.round((attCount/totalClasses)*100) : 0}%)`,
-      hwCompleted: `${String(studentHwCount).padStart(2, '0')}/${String(homeworkTaskIds.size).padStart(2, '0')}`,
-      hwPending: String(Math.max(0, homeworkTaskIds.size - studentHwCount)).padStart(2, '0'),
+      hwCompleted: `${String(studentHwCount).padStart(2, '0')}/${String(countedHw).padStart(2, '0')}`,
+      hwPending: String(pendingHw).padStart(2, '0'),
       examGrade: avgExam === null ? 'N/A' : `${avgExam}%`
     };
   });

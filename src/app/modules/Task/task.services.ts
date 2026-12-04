@@ -4,7 +4,7 @@ import { CommentModel } from "../Announcement/announcement.model";
 import { SubmissionModel } from "../Submission/submission.model";
 import { ITask } from "./task.interface";
 import { TaskModel } from "./task.model";
-import { SAFE_USER_SELECT } from "../User/user.model";
+import { SAFE_USER_SELECT, UserModel } from "../User/user.model";
 import { parseTaskDateTime } from '../../utils/taskDateTime';
 import { CourseModel } from "../Course/course.model";
 import AppError from "../../errors/AppError";
@@ -155,20 +155,31 @@ const getTasksByCourseFromDB = async (
   const tasks = await taskQuery.modelQuery;
   const meta = await taskQuery.countTotal();
 
-  const tasksWithComments = await Promise.all(tasks.map(async (task: any) => {
-    const taskObj = task.toObject();
-    const comments = await CommentModel.find({ taskId: task._id, parentCommentId: null, isHidden: { $ne: true } })
-      .select('-reportedBy')
-      .populate('user', 'fullName image role')
-      .populate({
-        path: 'replies',
-        match: { isHidden: { $ne: true } },
-        select: '-reportedBy',
-        populate: { path: 'user', select: 'fullName image role' }
-      });
+  // One query for the comments of every task on the page (not one query per task).
+  const allComments = await CommentModel.find({
+    taskId: { $in: tasks.map((t: any) => t._id) },
+    parentCommentId: null,
+    isHidden: { $ne: true },
+  })
+    .select('-reportedBy')
+    .populate('user', 'fullName image role')
+    .populate({
+      path: 'replies',
+      match: { isHidden: { $ne: true } },
+      select: '-reportedBy',
+      populate: { path: 'user', select: 'fullName image role' }
+    });
+  const commentsByTask = new Map<string, any[]>();
+  for (const comment of allComments) {
+    const key = String(comment.taskId);
+    if (!commentsByTask.has(key)) commentsByTask.set(key, []);
+    commentsByTask.get(key)!.push(comment);
+  }
 
-    return { ...taskObj, comments };
-  }));
+  const tasksWithComments = tasks.map((task: any) => {
+    const taskObj = role === 'student' ? hideUntilStarted(task.toObject()) : task.toObject();
+    return { ...taskObj, comments: commentsByTask.get(task._id.toString()) ?? [] };
+  });
 
 
   if (role === 'student' || role === 'parent') {
@@ -180,6 +191,11 @@ const getTasksByCourseFromDB = async (
         return { meta, result: tasksWithComments };
       }
       targetStudentId = query.studentId as string;
+      // A parent may only see their own child's progress.
+      const isMyChild = await UserModel.exists({ _id: targetStudentId, role: 'student', parentIds: userId });
+      if (!isMyChild) {
+        throw new AppError(httpStatus.FORBIDDEN, "You can only view your own child's tasks");
+      }
     }
 
 
@@ -219,6 +235,18 @@ const getTasksByCourseFromDB = async (
 // Fetch single task details with conditional submission info
 
 
+/**
+ * Before a task's start time, students see the task card but not its attached files
+ * (e.g. an exam paper posted in advance).
+ */
+const hideUntilStarted = <T extends Record<string, any>>(taskObj: T): T => {
+  const start = parseTaskDateTime(taskObj.startDate, taskObj.startTime);
+  if (start && new Date() < start && Array.isArray(taskObj.documents)) {
+    (taskObj as any).documents = [];
+  }
+  return taskObj;
+};
+
 const getSingleTaskWithUserStatus = async (taskId: string, userId: string, role: string) => {
   // 1. Fetch the task with teacher details
   const task = await TaskModel.findById(taskId).populate({
@@ -233,6 +261,8 @@ const getSingleTaskWithUserStatus = async (taskId: string, userId: string, role:
   if (role !== 'student') {
     return taskObj;
   }
+
+  hideUntilStarted(taskObj);
 
   // 3. Logic for students only: determine submission status
   let submissionStatus = "pending"; 

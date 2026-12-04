@@ -46,7 +46,7 @@ const getMyProfile = catchAsync(async (req: Request, res: Response) => {
 });
 const getSingleProfile = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const result = await UserServices.getMyProfileFromDB(id as string);
+  const result = await UserServices.getProfileForViewer(id as string, { userId: req.user?.userId, role: req.user?.role });
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -56,7 +56,7 @@ const getSingleProfile = catchAsync(async (req: Request, res: Response) => {
   });
 });
 const getAllUser = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserServices.getAllUserFromDB(req?.query);
+  const result = await UserServices.getAllUserFromDB(req?.query, req.user?.role);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,

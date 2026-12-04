@@ -7,7 +7,7 @@ import app from './app';
 import mongoose from 'mongoose';
 import config from './app/config';
 import { startDeadlineChecker } from './app/utils/deadlineChecker';
-import seedSuperAdmin, { migrateUserEmailsToLowercase } from './app/db/seed';
+import seedSuperAdmin, { migrateAttendanceDates, migrateUserEmailsToLowercase } from './app/db/seed';
 import { migrateCourseAssistants } from './app/modules/Course/course.utils';
 
 // import { initializeSocket } from './socket';
@@ -26,6 +26,9 @@ async function main() {
 
     // Idempotent: older accounts saved with capital letters in the email
     await migrateUserEmailsToLowercase();
+
+    // Idempotent: attendance dates saved as long date strings
+    await migrateAttendanceDates();
 
     server = app.listen(config.port, () => {
       console.log(`app is listening on port ${config.port}`);

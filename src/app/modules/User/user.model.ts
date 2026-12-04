@@ -84,6 +84,8 @@ const userSchema = new Schema<TUser, User, IUserMethods>(
  
 
     isOtpVerified: { type: Boolean, default: false },
+    // Status the user had when an admin blocked them; unblocking restores it.
+    statusBeforeBlock: { type: String, default: null },
     
     passwordChangedAt: { type: Date },
     // Set when a forgot-password OTP is verified; /resetPass is only allowed until then (single use).

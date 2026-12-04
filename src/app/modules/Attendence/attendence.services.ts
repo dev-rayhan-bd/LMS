@@ -86,7 +86,7 @@ const markAttendanceInDB = async (attendances: IAttendance[]) => {
       class: data.class,
       student: data.student,
       // The attendance belongs to the class's day, whatever date the client sent.
-      date: classInfo?.day ?? data.date,
+      date: classInfo?.day ? classInfo.day.toISOString().slice(0, 10) : data.date,
       time: data.time,
       status: data.status,
       markedBy: data.markedBy,
@@ -360,7 +360,7 @@ const getCourseAttendanceListFromDB = async (classId: string) => {
 
 
   const getPercent = (count: number) => 
-    totalStudents > 0 ? Math.round((count / totalStudents) * 100) : 0;
+    totalStudents > 0 ? parseFloat(((count / totalStudents) * 100).toFixed(2)) : 0;
 
   return {
     totalStudents,
@@ -422,7 +422,7 @@ const getClassAttendanceListFromDB = async (classId: string) => {
 
 
   const getPercent = (count: number) => 
-    totalStudents > 0 ? Math.round((count / totalStudents) * 100) : 0;
+    totalStudents > 0 ? parseFloat(((count / totalStudents) * 100).toFixed(2)) : 0;
 
   return {
     totalStudents,

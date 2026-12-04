@@ -232,7 +232,7 @@ export const notifyParentsOfCourseStudents = async (
             notificationPromises.push(
               sendPushNotification(
                 parentId.toString(),
-                title,
+                title.replace("[StudentName]", student.fullName || "Your child"),
                 message.replace("[StudentName]", student.fullName || "Your child"),
                 type
               )
@@ -304,7 +304,7 @@ export const notifyParentOfStudent = async (
         student.parentIds.map((parentId) =>
           sendPushNotification(
             parentId.toString(),
-            title,
+            title.replace("[StudentName]", student.fullName || "Your child"),
             message.replace("[StudentName]", student.fullName || "Your child"),
             type
           )

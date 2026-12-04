@@ -28,7 +28,7 @@ const requireId = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || !isObjectIdOrHexString(value.trim())) {
     throw new AppError(httpStatus.BAD_REQUEST, `Please provide a valid ${label}`);
   }
-  return value.trim();
+  return value.trim().toLowerCase(); // stored ObjectIds are lower-case hex
 };
 
 const readText = (value: unknown, label: string): string | undefined => {

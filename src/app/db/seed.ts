@@ -1,5 +1,7 @@
 import { UserModel } from '../modules/User/user.model';
 import config from '../config';
+import { AttendanceModel } from '../modules/Attendence/attendence.model';
+import { ClassModel } from '../modules/Class/class.model';
 
 const seedSuperAdmin = async () => {
   try {
@@ -69,6 +71,32 @@ export const migrateUserEmailsToLowercase = async () => {
     if (users.length > 0) console.log(`✅ Email migration checked ${users.length} account(s).`);
   } catch (error) {
     console.error('❌ Email migration failed:', error);
+  }
+};
+
+/**
+ * Idempotent repair: attendance `date` must be "YYYY-MM-DD" (the class day). Records saved
+ * with a long JS date string are set from their class's stored day.
+ */
+export const migrateAttendanceDates = async () => {
+  try {
+    const bad = await AttendanceModel.collection
+      .find({ date: { $not: /^\d{4}-\d{2}-\d{2}$/ } }, { projection: { class: 1 } })
+      .toArray();
+    let fixed = 0;
+    for (const record of bad) {
+      if (!record.class) continue;
+      const cls = await ClassModel.collection.findOne({ _id: record.class }, { projection: { date: 1 } });
+      if (!(cls?.date instanceof Date) || Number.isNaN(cls.date.getTime())) continue;
+      await AttendanceModel.collection.updateOne(
+        { _id: record._id },
+        { $set: { date: cls.date.toISOString().slice(0, 10) } }
+      );
+      fixed++;
+    }
+    if (fixed > 0) console.log(`✅ Attendance date migration fixed ${fixed} record(s).`);
+  } catch (error) {
+    console.error('❌ Attendance date migration failed:', error);
   }
 };
 

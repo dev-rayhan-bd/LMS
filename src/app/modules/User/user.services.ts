@@ -65,6 +65,27 @@ const getMyProfileFromDB = async (id: string) => {
   }
   return result; 
 };
+/**
+ * GET /user/single/:id. Admin, teachers, assistants, the user themself and a parent of
+ * that student get the full profile (with parents); other students/parents get the
+ * public fields only.
+ */
+const getProfileForViewer = async (id: string, viewer?: { userId?: string; role?: string }) => {
+  const viewerId = viewer?.userId ? String(viewer.userId) : '';
+  if (seesFullProfiles(viewer?.role) || viewerId === String(id)) {
+    return getMyProfileFromDB(id);
+  }
+  if (viewer?.role === 'parent' && viewerId) {
+    const isMyChild = await UserModel.exists({ _id: id, parentIds: viewerId });
+    if (isMyChild) return getMyProfileFromDB(id);
+  }
+  const result = await UserModel.findById(id).select(PUBLIC_PROFILE_FIELDS);
+  if (!result) {
+    throw new AppError(httpStatus.NOT_FOUND, "User not found!");
+  }
+  return result;
+};
+
 const getSingleProfileFromDB = async (id: string, ) => {
   const result = await UserModel.findById(id);
 
@@ -133,9 +154,32 @@ const deletePrifileFromDB = async (id: string) => deleteUserWithCleanup(id);
 
 const deleteUserFromDB = async (id: string) => deleteUserWithCleanup(id);
 
-const getAllUserFromDB = async (query: Record<string, unknown>) => {
-  const queryBuilder = new QueryBuilder(UserModel.find(), query);
+// What a student or parent may see about another user (name, picture, role, email for
+// finding a parent/child). Phone, birthday, status and family links stay private.
+const PUBLIC_PROFILE_FIELDS = '_id firstName lastName fullName image role email about';
+const PRIVATE_QUERY_FIELDS = new Set(['contact', 'dob', 'gender', 'status', 'parentIds', 'isOtpVerified']);
+const seesFullProfiles = (role?: string) =>
+  role === 'superAdmin' || role === 'teacher' || role === 'assistant';
+
+const getAllUserFromDB = async (query: Record<string, unknown>, viewerRole?: string) => {
+  const full = seesFullProfiles(viewerRole);
+  // Students/parents cannot filter or sort by private fields either (that would leak them).
+  const safeQuery = full
+    ? query
+    : Object.fromEntries(
+        Object.entries(query ?? {}).filter(([key]) => !PRIVATE_QUERY_FIELDS.has(key.split('.')[0]))
+      );
+  if (!full && typeof safeQuery.sort === 'string') {
+    safeQuery.sort = safeQuery.sort
+      .split(',')
+      .filter((p) => !PRIVATE_QUERY_FIELDS.has(p.trim().replace(/^-/, '').split('.')[0]))
+      .join(',');
+  }
+  delete (safeQuery as Record<string, unknown>).fields;
+
+  const queryBuilder = new QueryBuilder(UserModel.find(), safeQuery);
   queryBuilder.search(["firstName", "lastName", "email", "role"]).filter().sort().paginate();
+  if (!full) queryBuilder.modelQuery.select(PUBLIC_PROFILE_FIELDS);
   const result = await queryBuilder.modelQuery;
   const meta = await queryBuilder.countTotal();
 
@@ -161,9 +205,21 @@ const blockUserFromDB = async (id: string, status: unknown, actorId?: string) =>
     throw new AppError(httpStatus.BAD_REQUEST, 'This user is pending approval. Use approve instead.');
   }
 
+  // Blocking remembers the status it replaced; unblocking restores it. So a teacher who was
+  // blocked while still pending goes back to pending (and still needs approval).
+  let update: Record<string, unknown>;
+  if (status === 'blocked') {
+    update = user.status === 'blocked'
+      ? { status }
+      : { status, statusBeforeBlock: user.status };
+  } else {
+    const restored = user.status === 'blocked' && user.statusBeforeBlock === 'pending' ? 'pending' : status;
+    update = { status: restored, statusBeforeBlock: null };
+  }
+
   const result = await UserModel.findByIdAndUpdate(
     id,
-    { status },
+    update,
     { new: true, runValidators: true }
   );
 
@@ -278,6 +334,6 @@ export const UserServices = {
   updateProfileFromDB,
   getMyProfileFromDB,
   deletePrifileFromDB,
-  getAllUserFromDB,getSingleProfileFromDB,deleteUserFromDB,blockUserFromDB,approveUserFromDB,assignParentToStudentInDB,removeParentFromStudentInDB,getMyChildrenFromDB
+  getAllUserFromDB,getSingleProfileFromDB,getProfileForViewer,deleteUserFromDB,blockUserFromDB,approveUserFromDB,assignParentToStudentInDB,removeParentFromStudentInDB,getMyChildrenFromDB
 
 };

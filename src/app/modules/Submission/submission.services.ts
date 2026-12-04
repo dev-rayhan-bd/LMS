@@ -60,11 +60,15 @@ const submitTaskIntoDB = async (payload: Partial<ISubmission>) => {
     if (!payload.answerPdf) {
       return isAlreadySubmitted;
     }
-    const result = await SubmissionModel.findByIdAndUpdate(
-      isAlreadySubmitted._id,
+    // isMarked is checked again in the same write: a teacher may have marked it meanwhile.
+    const result = await SubmissionModel.findOneAndUpdate(
+      { _id: isAlreadySubmitted._id, isMarked: { $ne: true } },
       { answerPdf: payload.answerPdf, submissionStatus: payload.submissionStatus },
       { new: true, runValidators: true }
     );
+    if (!result) {
+      throw new AppError(httpStatus.BAD_REQUEST, "Cannot update a marked submission.");
+    }
     // The replaced answer file is no longer referenced.
     if (isAlreadySubmitted.answerPdf && isAlreadySubmitted.answerPdf !== payload.answerPdf) {
       await deleteUploadedFile(isAlreadySubmitted.answerPdf);
@@ -107,11 +111,14 @@ const resubmitTaskIntoDB = async (id: string, studentId: string, payload: Partia
     update.submissionStatus = now > endDateTime ? 'late' : 'in time';
   }
 
-  const result = await SubmissionModel.findByIdAndUpdate(
-    id,
+  const result = await SubmissionModel.findOneAndUpdate(
+    { _id: id, isMarked: { $ne: true } },
     update,
     { new: true, runValidators: true }
   );
+  if (!result) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Cannot resubmit a marked submission");
+  }
   if (submission.answerPdf && submission.answerPdf !== payload.answerPdf) {
     await deleteUploadedFile(submission.answerPdf);
   }

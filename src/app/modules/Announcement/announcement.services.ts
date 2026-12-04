@@ -146,8 +146,8 @@ const addCommentIntoDB = async (payload: IComment) => {
   let parentComment = null;
   let threadParentId: unknown = null;
   if (payload.parentCommentId) {
-    parentComment = await CommentModel.findById(payload.parentCommentId).select('user announcementId classId taskId parentCommentId');
-    if (!parentComment) {
+    parentComment = await CommentModel.findById(payload.parentCommentId).select('user announcementId classId taskId parentCommentId isHidden');
+    if (!parentComment || parentComment.isHidden) {
       throw new AppError(httpStatus.NOT_FOUND, "The comment you are trying to reply to does not exist.");
     }
     // A reply must stay in the same thread as the comment it answers.
@@ -157,6 +157,13 @@ const addCommentIntoDB = async (payload: IComment) => {
     // Threads are one level deep (lists show comments and their replies only), so a reply
     // to a reply is attached to the top-level comment and stays visible.
     threadParentId = parentComment.parentCommentId ?? parentComment._id;
+    // Replies under a hidden top-level comment are never shown either.
+    if (parentComment.parentCommentId) {
+      const top = await CommentModel.findById(parentComment.parentCommentId).select('isHidden').lean();
+      if (!top || top.isHidden) {
+        throw new AppError(httpStatus.NOT_FOUND, "The comment you are trying to reply to does not exist.");
+      }
+    }
   }
 
   const result = await CommentModel.create({
