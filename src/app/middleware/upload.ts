@@ -1,5 +1,6 @@
 import { Request } from 'express';
 import { Upload } from '@aws-sdk/lib-storage';
+import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import path from 'path';
 import crypto from 'crypto';
 
@@ -56,6 +57,26 @@ const uploadImage = async (
       httpStatus.INTERNAL_SERVER_ERROR,
       'AWS S3 Upload Failed',
     );
+  }
+};
+
+/**
+ * Deletes an object this server uploaded (by its public URL). Used to clean up after a
+ * request fails once its file is already in S3. Never throws: cleanup must not hide the
+ * request's real error.
+ */
+export const deleteUploadedFile = async (url?: string | null): Promise<void> => {
+  if (!url || typeof url !== 'string') return;
+  const prefix = `https://${config.aws_s3_bucket_name}.s3.${config.aws_s3_region}.amazonaws.com/`;
+  if (!url.startsWith(prefix)) return;
+  const key = decodeURIComponent(url.slice(prefix.length));
+  if (!key.startsWith('educology/')) return;
+  try {
+    await s3Client.send(
+      new DeleteObjectCommand({ Bucket: config.aws_s3_bucket_name as string, Key: key }),
+    );
+  } catch (error: any) {
+    console.error('S3 cleanup failed:', error?.message ?? error);
   }
 };
 

@@ -29,12 +29,19 @@ const checkOverdueTasks = async () => {
     const tasks = await TaskModel.find({ deadlineNotified: { $ne: true }, endDate: { $lte: today } });
 
     for (const task of tasks) {
+     let claimedTask = false;
+     let sentAny = false;
      try {
       // Build deadline Date from task's string fields (YYYY-MM-DD + HH:mm)
       const endDateTime = parseTaskDateTime(task.endDate, task.endTime);
 
-      // Skip tasks with an unparseable deadline, and tasks whose deadline hasn't passed yet
-      if (!endDateTime || now <= endDateTime) continue;
+      // A deadline that cannot be read will never pass: mark it so it is not refetched forever.
+      if (!endDateTime) {
+        await TaskModel.updateOne({ _id: task._id }, { $set: { deadlineNotified: true } });
+        continue;
+      }
+      // Due today, but later than now.
+      if (now <= endDateTime) continue;
 
       // Claim the task atomically, so only one run (or server instance) sends its alerts.
       const claimed = await TaskModel.findOneAndUpdate(
@@ -42,6 +49,7 @@ const checkOverdueTasks = async () => {
         { $set: { deadlineNotified: true } }
       );
       if (!claimed) continue;
+      claimedTask = true;
 
       // Resolve the course (need teacherId, assistantId, students)
       const course = await CourseModel.findById(task.course)
@@ -50,7 +58,9 @@ const checkOverdueTasks = async () => {
 
       // Find students who already submitted for this task
       const submissions = await SubmissionModel.find({ task: task._id }).select('student');
-      const submittedIds = new Set(submissions.map((s) => s.student.toString()));
+      const submittedIds = new Set(
+        submissions.filter((s) => s.student).map((s) => s.student.toString())
+      );
 
       // Find students who have NOT submitted
       const enrolledStudents = (course.students || []) as any[];
@@ -60,6 +70,8 @@ const checkOverdueTasks = async () => {
 
       // Nothing to notify if everyone submitted
       if (missingStudents.length === 0) continue;
+      // From here on alerts go out; the task must stay claimed so nobody is notified twice.
+      sentAny = true;
 
       const taskTypeLabel = task.type === 'exam' ? 'Exam' : 'Homework';
       const title = `⚠️ ${taskTypeLabel} Deadline Passed`;
@@ -126,6 +138,10 @@ const checkOverdueTasks = async () => {
      } catch (error) {
       // One bad task must not stop the others.
       console.error(`❌ [DeadlineChecker] Task ${task._id} failed:`, error);
+      // Nothing was sent yet: release the claim so the next run tries again.
+      if (claimedTask && !sentAny) {
+        await TaskModel.updateOne({ _id: task._id }, { $set: { deadlineNotified: false } }).catch(() => undefined);
+      }
      }
     }
   } catch (error) {

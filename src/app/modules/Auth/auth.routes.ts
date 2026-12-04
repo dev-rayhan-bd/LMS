@@ -18,6 +18,7 @@ router.post(
   '/register',
   upload.single('image'),
   parseBody,
+  validateRequest(AuthValidation.registerUserValidationSchema),
   AuthControllers.registerUser,
 );
 router.post(

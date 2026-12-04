@@ -10,28 +10,31 @@ import sendResponse from '../../utils/sendResponse';
 import catchAsync from '../../utils/catchAsync';
 import { AuthServices } from './auth.services';
 import config from '../../config';
-import uploadImage from '../../middleware/upload';
+import uploadImage, { deleteUploadedFile } from '../../middleware/upload';
+
+const REGISTER_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 const registerUser = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ) => {
+  // The body is already validated (validateRequest runs before this handler), so nothing
+  // is uploaded for a request that would be rejected anyway.
+  let uploadedUrl: string | undefined;
   try {
-    
     const userPayload = req.body ?? {};
+
+    if (req.file && req.file.size > REGISTER_IMAGE_MAX_BYTES) {
+      throw new AppError(httpStatus.REQUEST_ENTITY_TOO_LARGE, 'Profile image must be 5MB or smaller');
+    }
     // Reject duplicates before uploading anything, so no orphan image is left in S3.
-    if (typeof userPayload.email === 'string' && userPayload.email.trim() !== '') {
-      const existing = await UserModel.findOne({ email: userPayload.email.trim().toLowerCase() }).select('_id');
-      if (existing) {
-        throw new AppError(httpStatus.CONFLICT, 'This user already exists!');
-      }
+    await AuthServices.ensureEmailIsFree(userPayload.email);
+
+    if (req.file) {
+      uploadedUrl = await uploadImage(req);
+      userPayload.image = uploadedUrl;
     }
-   if (req.file) {
-      const imageUrl = await uploadImage(req);
-      userPayload.image = imageUrl;
-    }
-// console.log("ueser payload--->",userPayload);
     const result = await AuthServices.registeredUserIntoDB(userPayload);
 
     sendResponse(res, {
@@ -41,6 +44,8 @@ const registerUser = async (
       data: result,
     });
   } catch (err) {
+    // The account was not created: remove the image that was already uploaded for it.
+    await deleteUploadedFile(uploadedUrl);
     next(err);
   }
 };

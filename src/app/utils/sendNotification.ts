@@ -175,8 +175,7 @@ export const sendPushNotification = async (
         // The device token is dead (app uninstalled / token rotated): stop sending to it.
         if (
           code === 'messaging/registration-token-not-registered' ||
-          code === 'messaging/invalid-registration-token' ||
-          code === 'messaging/invalid-argument'
+          code === 'messaging/invalid-registration-token'
         ) {
           await UserModel.updateOne(
             { _id: receiverId, fcmToken: user.fcmToken },

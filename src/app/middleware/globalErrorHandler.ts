@@ -76,6 +76,12 @@ const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): void => {
 
   console.error(`❌ [${statusCode}] ${req.method} ${req.originalUrl} — ${message}`);
 
+  // An unexpected 500 can carry internal details (driver/SDK messages); hide them in production.
+  if (statusCode >= 500 && !(err instanceof AppError) && config.NODE_ENV === 'production') {
+    message = 'Something went wrong!';
+    errorSources = [{ path: '', message }];
+  }
+
   //ultimate return
   // The raw `err` object is never sent: it can contain secrets (e.g. an axios error carries the
   // request's Authorization header) and internal details. The stack is sent in development only.

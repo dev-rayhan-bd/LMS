@@ -9,6 +9,7 @@ import { SAFE_USER_SELECT } from "../User/user.model";
 import { parseTaskDateTime } from '../../utils/taskDateTime';
 import { CourseModel } from "../Course/course.model";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "../../builder/QueryBuilder";
+import { deleteUploadedFile } from "../../middleware/upload";
 
 // Same page / limit rules as QueryBuilder, for the early "nothing matches" answers.
 const emptyMeta = (query: Record<string, unknown>) => {
@@ -39,6 +40,11 @@ const submitTaskIntoDB = async (payload: Partial<ISubmission>) => {
   });
 
   const now = new Date();
+  // A task cannot be answered before it opens.
+  const startDateTime = parseTaskDateTime((task as any).startDate, (task as any).startTime);
+  if (startDateTime && now < startDateTime) {
+    throw new AppError(httpStatus.BAD_REQUEST, "This task has not started yet");
+  }
   const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
   payload.submissionStatus = now > endDateTime ? 'late' : 'in time';
 
@@ -59,7 +65,16 @@ const submitTaskIntoDB = async (payload: Partial<ISubmission>) => {
       { answerPdf: payload.answerPdf, submissionStatus: payload.submissionStatus },
       { new: true, runValidators: true }
     );
+    // The replaced answer file is no longer referenced.
+    if (isAlreadySubmitted.answerPdf && isAlreadySubmitted.answerPdf !== payload.answerPdf) {
+      await deleteUploadedFile(isAlreadySubmitted.answerPdf);
+    }
     return result;
+  }
+
+  // A first submission needs the answer file; an empty one would count as "completed".
+  if (!payload.answerPdf) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Please upload your answer file");
   }
 
   const result = await SubmissionModel.create(payload);
@@ -97,6 +112,9 @@ const resubmitTaskIntoDB = async (id: string, studentId: string, payload: Partia
     update,
     { new: true, runValidators: true }
   );
+  if (submission.answerPdf && submission.answerPdf !== payload.answerPdf) {
+    await deleteUploadedFile(submission.answerPdf);
+  }
   return result;
 };
 

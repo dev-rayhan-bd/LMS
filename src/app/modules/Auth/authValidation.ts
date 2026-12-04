@@ -51,12 +51,20 @@ const dobSchema = z
 const loginValidationSchema = z.object({
   email: emailSchema,
   password: z.string().min(1, { message: "Password is required" }),
-  fcmToken: z.string({ message: "fcmToken is required" }).trim(),
+  // Optional: a device without push support can still log in.
+  fcmToken: z.string().trim().optional(),
 });
 const AdminloginValidationSchema = z.object({
   email: emailSchema,
   password: z.string().min(1, { message: "Password is required" }),
 });
+
+// Optional register fields: a client sending "" / null means "not given" (as before).
+const emptyAsMissing = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (v) => (v === null || (typeof v === "string" && v.trim() === "") ? undefined : v),
+    schema
+  );
 
 export const registerUserValidationSchema = z.object({
   firstName: z
@@ -71,13 +79,26 @@ export const registerUserValidationSchema = z.object({
     .min(1, { message: "Last name cannot be empty" })
     .max(50, { message: "Last name cannot exceed 50 characters" }),
 
-  fcmToken: z.string({ message: "fcmToken is required" }).trim(),
+  fcmToken: z.string().trim().optional(),
 
   email: emailSchema,
 
-  contact: contactSchema.optional(),
-  role: z.enum(["superAdmin", "teacher", "assistant", "parent", "student"]),
+  contact: emptyAsMissing(contactSchema.optional()),
+  // superAdmin can never be chosen at self-registration.
+  role: z.enum(["teacher", "assistant", "parent", "student"], {
+    message: "role must be one of: student, teacher, assistant, parent",
+  }),
   password: passwordSchema,
+  // Same rules as edit-profile, so a value saved here is always accepted there too.
+  gender: emptyAsMissing(
+    z
+      .preprocess((v) => (typeof v === "string" ? v.trim().toLowerCase() : v), z.enum(["male", "female", "others"]))
+      .optional()
+  ),
+  about: emptyAsMissing(
+    z.string().trim().max(250, { message: "About cannot exceed 250 characters" }).optional()
+  ),
+  dob: emptyAsMissing(dobSchema.optional()),
 });
 
 export const editProfileSchema = z.object({

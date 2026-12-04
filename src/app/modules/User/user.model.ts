@@ -79,7 +79,8 @@ const userSchema = new Schema<TUser, User, IUserMethods>(
       type: Schema.Types.ObjectId, 
       ref: 'User',
     }],
-    fcmToken: { type: String, required: true },
+    // Optional: cleared ('') when the device logs into another account or the token dies.
+    fcmToken: { type: String, default: '' },
  
 
     isOtpVerified: { type: Boolean, default: false },

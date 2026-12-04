@@ -1,7 +1,7 @@
 import httpStatus from "http-status";
 import catchAsync from "../../utils/catchAsync";
 import sendResponse from "../../utils/sendResponse";
-import uploadImage from "../../middleware/upload";
+import uploadImage, { deleteUploadedFile } from "../../middleware/upload";
 import { SubmissionServices } from "./submission.services";
 import AppError from "../../errors/AppError";
 
@@ -13,7 +13,14 @@ const submitTask = catchAsync(async (req, res) => {
     payload.answerPdf = await uploadImage(req);
   }
 
-  const result = await SubmissionServices.submitTaskIntoDB(payload);
+  let result;
+  try {
+    result = await SubmissionServices.submitTaskIntoDB(payload);
+  } catch (error) {
+    // Rejected: do not leave the uploaded answer behind in S3.
+    await deleteUploadedFile(payload.answerPdf);
+    throw error;
+  }
 
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
@@ -30,10 +37,16 @@ const resubmitTask = catchAsync(async (req, res) => {
     answerPdf = await uploadImage(req);
   }
 
-  const result = await SubmissionServices.resubmitTaskIntoDB(id as string, req.user.userId, {
-    ...req.body,
-    ...(answerPdf && { answerPdf })
-  });
+  let result;
+  try {
+    result = await SubmissionServices.resubmitTaskIntoDB(id as string, req.user.userId, {
+      ...req.body,
+      ...(answerPdf && { answerPdf })
+    });
+  } catch (error) {
+    await deleteUploadedFile(answerPdf);
+    throw error;
+  }
 
   sendResponse(res, {
     statusCode: httpStatus.OK,

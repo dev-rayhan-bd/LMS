@@ -172,6 +172,17 @@ class QueryBuilder<T> {
     return this;
   }
 
+  /**
+   * When the client asked for specific fields (inclusion projection), also loads the given
+   * paths. Used for virtuals computed from other fields, e.g. task `status` (endDate/endTime).
+   */
+  includeAlso(paths: string[]) {
+    const projection = (this.modelQuery.projection() ?? {}) as Record<string, unknown>;
+    const isInclusion = Object.values(projection).some((v) => v === 1 || v === true);
+    if (isInclusion) this.modelQuery = this.modelQuery.select(paths.join(' '));
+    return this;
+  }
+
   async countTotal() {
     const totalQueries = this.modelQuery.getFilter();
     const total = await this.modelQuery.model.countDocuments(totalQueries);

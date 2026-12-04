@@ -46,6 +46,13 @@ app.use(
     },
   })
 );
+app.use(express.urlencoded({ extended: true }));
+// Express 5 leaves req.body undefined when no parser ran (e.g. a GET or an empty POST);
+// handlers destructure it, so always give them an object.
+app.use((req: Request, _res, next) => {
+  if (req.body === undefined || req.body === null) req.body = {};
+  next();
+});
 app.use(cookieParser());
 
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));

@@ -55,15 +55,17 @@ ${message}
 
     console.log('Message sent: %s', info.messageId);
 
+    // Notify before responding, so nothing runs after the response has been sent.
+    await sendNotificationToAdmins(
+      'New Contact Inquiry 📧',
+      `You have a new message from ${email}.`,
+      'general'
+    );
+
     res.status(httpStatus.OK).json({
       success: true,
       message: 'Message sent successfully.',
     });
-    await sendNotificationToAdmins(
-  'New Contact Inquiry 📧',
-  `You have a new message from ${email}.`,
-  'general'
-);
   } catch (error: any) {
     console.error('Error sending email:', error);
     throw new AppError(httpStatus.INTERNAL_SERVER_ERROR, 'Error sending email.');

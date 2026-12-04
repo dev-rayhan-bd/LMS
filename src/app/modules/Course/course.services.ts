@@ -76,6 +76,7 @@ const validateStudentIds = async (raw: unknown): Promise<string[]> => {
     _id: { $in: ids },
     role: 'student',
     status: 'in-progress',
+    isOtpVerified: true,
   });
   if (validCount !== ids.length) {
     throw new AppError(
@@ -97,11 +98,12 @@ const syncTotalEnrolled = async (id: string) => {
 };
 
 const assertCourseNameIsFree = async (className: string, subjectName: string, exceptId?: string) => {
+  // Case-insensitive: "Math" and "math" in the same class are the same subject.
   const isExists = await CourseModel.findOne({
     ...(exceptId ? { _id: { $ne: exceptId } } : {}),
     className,
     subjectName,
-  });
+  }).collation({ locale: 'en', strength: 2 });
   if (isExists) {
     throw new AppError(httpStatus.CONFLICT, 'This subject is already exists in this class!');
   }
@@ -242,7 +244,7 @@ const addStudentToCourseInDB = async (id: string, studentId: string) => {
   const course = await CourseModel.findById(id).select('_id');
   if (!course) throw new AppError(httpStatus.NOT_FOUND, 'Course not found');
 
-  const student = await UserModel.findById(validId).select('role status');
+  const student = await UserModel.findById(validId).select('role status isOtpVerified');
   if (!student) {
     throw new AppError(httpStatus.NOT_FOUND, 'Student not found!');
   }
@@ -250,7 +252,7 @@ const addStudentToCourseInDB = async (id: string, studentId: string) => {
   if (student.role !== 'student') {
     throw new AppError(httpStatus.BAD_REQUEST, `This user is a ${student.role}. Only students can be added to a course!`);
   }
-  if (student.status !== 'in-progress') {
+  if (student.status !== 'in-progress' || !student.isOtpVerified) {
     throw new AppError(httpStatus.BAD_REQUEST, 'This student is not approved yet or is blocked.');
   }
 
@@ -276,11 +278,14 @@ const addMultipleStudentsToCourseInDB = async (id: string, studentIds: string[])
     throw new AppError(httpStatus.BAD_REQUEST, 'At least one student ID is required');
   }
 
+  const before = await CourseModel.findById(id).select('students').lean();
+  const already = new Set((before?.students ?? []).map((s: any) => s.toString()));
   await CourseModel.updateOne(
     { _id: id },
     { $addToSet: { students: { $each: ids } } }
   );
-  return syncTotalEnrolled(id);
+  const updated = await syncTotalEnrolled(id);
+  return { course: updated, changed: ids.filter((sid) => !already.has(sid)).length };
 };
 
 
@@ -445,11 +450,14 @@ const removeMultipleStudentsFromCourseInDB = async (id: string, studentIds: stri
   }
   const ids = [...new Set(list.map((sid) => requireId(sid, 'student ID')))];
 
+  const before = await CourseModel.findById(id).select('students').lean();
+  const enrolled = new Set((before?.students ?? []).map((s: any) => s.toString()));
   await CourseModel.updateOne(
     { _id: id },
     { $pull: { students: { $in: ids } } }
   );
-  return syncTotalEnrolled(id);
+  const updated = await syncTotalEnrolled(id);
+  return { course: updated, changed: ids.filter((sid) => enrolled.has(sid)).length };
 };
 
 

@@ -60,7 +60,24 @@ export const toLocalYmd = (date: Date): string =>
  * sending "2026-12-05T00:00:00+02:00" still means 5 December (not 4 December in UTC).
  */
 export const toClassDay = (value: unknown): string | null => {
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return value.trim();
-  const date = value instanceof Date ? value : new Date(String(value));
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : toLocalYmd(value);
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (ymd) {
+    // Reject days that do not exist, such as 2026-02-31.
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    const check = new Date(Date.UTC(y, m - 1, d));
+    return check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d
+      ? text
+      : null;
+  }
+
+  // Otherwise only a full ISO date-time is accepted (loose input such as "1" is not a date).
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return null;
+  const date = new Date(text);
   return Number.isNaN(date.getTime()) ? null : toLocalYmd(date);
 };

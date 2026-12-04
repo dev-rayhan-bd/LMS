@@ -7,6 +7,7 @@ import { CourseModel } from "../Course/course.model";
 import httpStatus from "http-status";
 import AppError from "../../errors/AppError";
 import { ClassModel } from "../Class/class.model";
+import { parseTaskDateTime } from "../../utils/taskDateTime";
 
 
 
@@ -37,12 +38,23 @@ const markAttendanceInDB = async (attendances: IAttendance[]) => {
   }
 
   // 1. Check every record before writing any, so a bad record cannot leave a half-saved batch.
-  const classCache = new Map<string, { title: string; students: Set<string> }>();
+  const classCache = new Map<string, { title: string; day: Date | null; students: Set<string> }>();
+  const seen = new Set<string>();
   for (const data of attendances) {
+    // The same student twice for one class in a batch is ambiguous (which status wins?).
+    const pair = `${data.class}:${data.student}`;
+    if (seen.has(pair)) {
+      throw new AppError(
+        httpStatus.BAD_REQUEST,
+        `Student ID ${data.student} appears more than once for Class ID ${data.class}`
+      );
+    }
+    seen.add(pair);
+
     const key = `${data.class}:${data.course}`;
     let info = classCache.get(key);
     if (!info) {
-      const cls = await ClassModel.findOne({ _id: data.class, course: data.course }).select('title');
+      const cls = await ClassModel.findOne({ _id: data.class, course: data.course }).select('title date');
       if (!cls) {
         throw new AppError(
           httpStatus.BAD_REQUEST,
@@ -52,6 +64,7 @@ const markAttendanceInDB = async (attendances: IAttendance[]) => {
       const course = await CourseModel.findById(data.course).select('students').lean();
       info = {
         title: cls.title,
+        day: cls.date instanceof Date && !Number.isNaN(cls.date.getTime()) ? cls.date : null,
         students: new Set((course?.students ?? []).map((s: any) => s.toString())),
       };
       classCache.set(key, info);
@@ -67,11 +80,13 @@ const markAttendanceInDB = async (attendances: IAttendance[]) => {
   // 2. Save. Only whitelisted fields are written.
   const results = [];
   for (const data of attendances) {
+    const classInfo = classCache.get(`${data.class}:${data.course}`);
     const record = {
       course: data.course,
       class: data.class,
       student: data.student,
-      date: data.date,
+      // The attendance belongs to the class's day, whatever date the client sent.
+      date: classInfo?.day ?? data.date,
       time: data.time,
       status: data.status,
       markedBy: data.markedBy,
@@ -168,15 +183,30 @@ const getAttendanceStatsFromDB = async (courseId: string, studentId?: string) =>
   if (studentId && !mongoose.isObjectIdOrHexString(studentId)) {
     throw new AppError(httpStatus.BAD_REQUEST, 'Invalid student ID');
   }
-  const matchQuery: any = { course: new mongoose.Types.ObjectId(courseId) };
+  // Only classes that have already started count (same rule as the progress reports).
+  const now = new Date();
+  const classes = await ClassModel.find({ course: courseId }).select('_id date time').lean();
+  const heldClassIds = classes
+    .filter((cls: any) => {
+      if (!(cls.date instanceof Date) || Number.isNaN(cls.date.getTime())) return false;
+      const start = parseTaskDateTime(cls.date.toISOString().slice(0, 10), cls.time) ?? cls.date;
+      return start <= now;
+    })
+    .map((cls) => cls._id);
 
+  const matchQuery: any = {
+    course: new mongoose.Types.ObjectId(courseId),
+    class: { $in: heldClassIds },
+  };
 
+  let studentCount = 1;
   if (studentId) {
     matchQuery.student = new mongoose.Types.ObjectId(studentId);
   } else {
     // Course-wide numbers only count students who are still enrolled.
     const course = await CourseModel.findById(courseId).select('students').lean();
     matchQuery.student = { $in: course?.students ?? [] };
+    studentCount = course?.students?.length ?? 0;
   }
 
   const stats = await AttendanceModel.aggregate([
@@ -190,16 +220,17 @@ const getAttendanceStatsFromDB = async (courseId: string, studentId?: string) =>
   ]);
 
   // set default value
-  const counts = {
-    absent: stats.find(s => s._id === 'absent')?.count || 0,
-    late: stats.find(s => s._id === 'late')?.count || 0,
-    onTime: stats.find(s => s._id === 'on time')?.count || 0,
-  };
+  const absent = stats.find(s => s._id === 'absent')?.count || 0;
+  const late = stats.find(s => s._id === 'late')?.count || 0;
+  const onTime = stats.find(s => s._id === 'on time')?.count || 0;
 
-  const total = counts.absent + counts.late + counts.onTime;
+  // Out of every attendance that should exist (held classes x students), so an unmarked
+  // class does not inflate the rate. notMarked makes the buckets add up to the total.
+  const total = heldClassIds.length * studentCount;
+  const notMarked = Math.max(0, total - absent - late - onTime);
+  const counts = { absent, late, onTime, notMarked };
 
-  // percentage calc (Division by zero )
-  const calculatePercentage = (value: number) => 
+  const calculatePercentage = (value: number) =>
     total > 0 ? parseFloat(((value / total) * 100).toFixed(2)) : 0;
 
   return {
@@ -208,10 +239,11 @@ const getAttendanceStatsFromDB = async (courseId: string, studentId?: string) =>
     totalDays: total,
     counts,
     percentages: {
-      absent: calculatePercentage(counts.absent),
-      late: calculatePercentage(counts.late),
-      onTime: calculatePercentage(counts.onTime),
-      attendanceRate: calculatePercentage(counts.onTime + counts.late) 
+      absent: calculatePercentage(absent),
+      late: calculatePercentage(late),
+      onTime: calculatePercentage(onTime),
+      notMarked: calculatePercentage(notMarked),
+      attendanceRate: calculatePercentage(onTime + late)
     }
   };
 };

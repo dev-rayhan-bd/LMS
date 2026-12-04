@@ -1,77 +1,47 @@
 import { Request, Response } from 'express';
-
-import AppError from '../../errors/AppError';
-
 import httpStatus from 'http-status';
 
-
+import AppError from '../../errors/AppError';
 import Terms from './terms.model';
 import sendResponse from '../../utils/sendResponse';
 import catchAsync from '../../utils/catchAsync';
 
-
-// Controller to create or update Privacy Policy content
+// Creates the single Terms & Conditions record, or updates it. Always responds with the saved document.
 const createOrUpdateTerms = catchAsync(async (req: Request, res: Response) => {
   const { termsCondition } = req.body;
 
   if (typeof termsCondition !== 'string' || termsCondition.trim() === '') {
-    throw new AppError(httpStatus.BAD_REQUEST, 'Terms & condition text is required');
+    throw new AppError(httpStatus.BAD_REQUEST, 'Terms & Conditions text is required');
   }
 
-  // Check if Privacy Policy exists; if it does, update, otherwise create
-  const existingTerms = await Terms.findOne();
+  const existed = await Terms.exists({});
+  const saved = await Terms.findOneAndUpdate(
+    {},
+    { $set: { termsCondition } },
+    { upsert: true, new: true, runValidators: true, sort: { createdAt: 1 } },
+  );
 
-  if (existingTerms) {
-    // Update the existing Privacy Policy record
-    const updatedPrivacyPolicy = await Terms.updateOne(
-      { _id: existingTerms._id },
-      { termsCondition },
-      { runValidators: true },
-    );
-
-    // matchedCount: saving the same text again is not a failure.
-    if (!updatedPrivacyPolicy.matchedCount) {
-      throw new AppError(httpStatus.BAD_REQUEST,('Failed to update Privacy Policy'));
-    }
-
-   return sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'Terms created successfully',
-      data: updatedPrivacyPolicy,
-    });
-  } else {
-    // Create a new Privacy Policy record
-    const newTerms = await Terms.create({ termsCondition });
-
-    if (!newTerms) {
-    throw new AppError(httpStatus.BAD_REQUEST,('Failed to Terms and condition'));
-    }
-
-   return sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'Terms & Condition created successfully',
-      data: newTerms,
-    });
-  }
+  return sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: existed ? 'Terms & Condition updated successfully' : 'Terms & Condition created successfully',
+    data: saved,
+  });
 });
 
-// Controller to get Privacy Policy content
 const getTerms = catchAsync(async (req: Request, res: Response) => {
-  const terms = await Terms.findOne();
+  const terms = await Terms.findOne().sort({ createdAt: 1 });
 
   if (!terms) {
-     throw new AppError(httpStatus.NOT_FOUND,('No Terms found!'));
-
+    throw new AppError(httpStatus.NOT_FOUND, 'No Terms found!');
   }
 
-   return sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'Terms retrived successfully',
-      data: terms,
-    });
+  return sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: 'Terms retrieved successfully',
+    data: terms,
+  });
 });
 
 export default {

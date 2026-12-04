@@ -1,16 +1,12 @@
 import { Request, Response } from 'express';
-
-import AppError from '../../errors/AppError';
-
 import httpStatus from 'http-status';
 
-
-import Terms from './about.model';
+import AppError from '../../errors/AppError';
+import About from './about.model';
 import sendResponse from '../../utils/sendResponse';
 import catchAsync from '../../utils/catchAsync';
 
-
-// Controller to create or update Privacy Policy content..
+// Creates the single "About us" record, or updates it. Always responds with the saved document.
 const createOrUpdateTerms = catchAsync(async (req: Request, res: Response) => {
   const { aboutUs } = req.body;
 
@@ -18,60 +14,34 @@ const createOrUpdateTerms = catchAsync(async (req: Request, res: Response) => {
     throw new AppError(httpStatus.BAD_REQUEST, 'About us text is required');
   }
 
-  // Check if Privacy Policy exists; if it does, update, otherwise create
-  const existingTerms = await Terms.findOne();
+  const existed = await About.exists({});
+  const saved = await About.findOneAndUpdate(
+    {},
+    { $set: { aboutUs } },
+    { upsert: true, new: true, runValidators: true, sort: { createdAt: 1 } },
+  );
 
-  if (existingTerms) {
-    // Update the existing Privacy Policy record
-    const updatedPrivacyPolicy = await Terms.updateOne(
-      { _id: existingTerms._id },
-      { aboutUs },
-      { runValidators: true },
-    );
-
-    // matchedCount: saving the same text again is not a failure.
-    if (!updatedPrivacyPolicy.matchedCount) {
-      throw new AppError(httpStatus.BAD_REQUEST,('Failed to update About us'));
-    }
-
-   return sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'About us created successfully',
-      data: updatedPrivacyPolicy,
-    });
-  } else {
-    // Create a new Privacy Policy record
-    const newTerms = await Terms.create({ aboutUs });
-
-    if (!newTerms) {
-    throw new AppError(httpStatus.BAD_REQUEST,('Failed to About Us'));
-    }
-
-   return sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'About Us created successfully',
-      data: newTerms,
-    });
-  }
+  return sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: existed ? 'About us updated successfully' : 'About us created successfully',
+    data: saved,
+  });
 });
 
-// Controller to get Privacy Policy content
 const getTerms = catchAsync(async (req: Request, res: Response) => {
-  const terms = await Terms.findOne();
+  const about = await About.findOne().sort({ createdAt: 1 });
 
-  if (!terms) {
-     throw new AppError(httpStatus.NOT_FOUND,('No About us!'));
-
+  if (!about) {
+    throw new AppError(httpStatus.NOT_FOUND, 'No About us!');
   }
 
-   return sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'Terms retrived successfully',
-      data: terms,
-    });
+  return sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: 'About us retrieved successfully',
+    data: about,
+  });
 });
 
 export default {

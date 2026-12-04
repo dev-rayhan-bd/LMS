@@ -12,6 +12,7 @@ import { StudentProgressModel } from "../Report/report.model";
 import { AttendanceModel } from "../Attendence/attendence.model";
 import { SubmissionModel } from "../Submission/submission.model";
 import { NotificationModel } from "../Notification/notification.model";
+import { CommentModel } from "../Announcement/announcement.model";
 
 
 
@@ -117,6 +118,14 @@ const deleteUserWithCleanup = async (id: string) => {
 
   await NotificationModel.deleteMany({ user: user._id });
 
+  // Their comments (and the replies under them) would otherwise show a missing author.
+  const ownComments = await CommentModel.find({ user: user._id }).select('_id').lean();
+  const ownCommentIds = ownComments.map((c) => c._id);
+  await CommentModel.deleteMany({
+    $or: [{ user: user._id }, { parentCommentId: { $in: ownCommentIds } }],
+  });
+  await CommentModel.updateMany({ 'reportedBy.user': user._id }, { $pull: { reportedBy: { user: user._id } } });
+
   return await UserModel.findByIdAndDelete(id);
 };
 
@@ -147,7 +156,10 @@ const blockUserFromDB = async (id: string, status: unknown, actorId?: string) =>
   if (user.role === 'superAdmin') {
     throw new AppError(httpStatus.BAD_REQUEST, 'A super admin cannot be blocked.');
   }
-
+  // A teacher/assistant waiting for approval must go through approve, not unblock.
+  if (status === 'in-progress' && user.status === 'pending') {
+    throw new AppError(httpStatus.BAD_REQUEST, 'This user is pending approval. Use approve instead.');
+  }
 
   const result = await UserModel.findByIdAndUpdate(
     id,

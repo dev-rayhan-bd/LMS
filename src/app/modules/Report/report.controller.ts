@@ -34,7 +34,17 @@ const getCourseStudentsStatus = catchAsync(async (req, res) => {
     const { courseId } = req.params;
     const { search } = req.query;
     const result = await ReportServices.getStudentListWithStatus(courseId as string, search as string);
-    
+
+    // A student sees classmates' names, not their email or phone number.
+    if (req.user?.role === 'student') {
+        const me = String(req.user.userId);
+        result.studentList = result.studentList.map((row) =>
+            String(row.student._id) === me
+                ? row
+                : { ...row, student: { ...row.student, email: undefined, contact: undefined } }
+        );
+    }
+
     sendResponse(res, {
         statusCode: httpStatus.OK,
         success: true,

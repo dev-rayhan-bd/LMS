@@ -4,10 +4,10 @@ import { APP_TIMEZONE } from "../../config/timezone";
 const getAdminDashboardStatsFromDB = async (year: number) => {
   
   const [totalTeacher, totalAssistant, totalStudent, totalParents] = await Promise.all([
-    UserModel.countDocuments({ role: 'teacher' }),
-    UserModel.countDocuments({ role: 'assistant' }),
-    UserModel.countDocuments({ role: 'student' }),
-    UserModel.countDocuments({ role: 'parent' }),
+    UserModel.countDocuments({ role: 'teacher', isOtpVerified: true }),
+    UserModel.countDocuments({ role: 'assistant', isOtpVerified: true }),
+    UserModel.countDocuments({ role: 'student', isOtpVerified: true }),
+    UserModel.countDocuments({ role: 'parent', isOtpVerified: true }),
   ]);
 
   // aggregation(Monthly Growth)
@@ -20,6 +20,7 @@ const getAdminDashboardStatsFromDB = async (year: number) => {
     {
       $match: {
         role: 'student',
+        isOtpVerified: true,
         createdAt: { $gte: startOfYear, $lt: startOfNextYear }
       }
     },

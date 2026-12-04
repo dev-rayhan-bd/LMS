@@ -798,6 +798,18 @@ const submissionPercentage = (s: { percentage?: number; marks?: number; totalMar
   return 0;
 };
 
+const round2 = (value: number) => parseFloat(value.toFixed(2));
+const percentOf = (part: number, whole: number) => (whole > 0 ? round2((part / whole) * 100) : 0);
+
+// Throws 403 unless the student is enrolled in the course (404 if the course is missing).
+const assertStudentEnrolled = async (courseId: string, studentId: string) => {
+  const course = await CourseModel.findById(courseId).select('students').lean();
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
+  if (!(course.students || []).some((id: any) => id?.toString() === String(studentId))) {
+    throw new AppError(httpStatus.FORBIDDEN, "This student is not enrolled in this course");
+  }
+};
+
 const SUBMISSION_LABELS: Record<string, string> = {
   'in time': 'Submitted on time',
   late: 'Late submitted',
@@ -829,13 +841,18 @@ const syncAndGetStudentProgress = async (courseId: string, studentId: string) =>
     ? (markedSubmissions.reduce((acc, curr) => acc + submissionPercentage(curr), 0) / markedSubmissions.length)
     : 0;
 
-  const homeworkCompletedRate = allTasks.length > 0 ? (submittedTaskIds.size / allTasks.length) * 100 : 0;
+  // A task counts once it is due or already submitted; a future task the student has not
+  // done yet is neither "missed" nor lowers the completion rate.
+  const isDue = (task: { endDate?: string | null; endTime?: string | null }) => {
+    const end = parseTaskDateTime(task.endDate, task.endTime);
+    return end !== null && now > end;
+  };
+  const dueTasks = allTasks.filter(isDue);
+  const countedTasks = allTasks.filter((t) => isDue(t) || submittedTaskIds.has(t._id.toString()));
+  const homeworkCompletedRate = countedTasks.length > 0 ? (submittedTaskIds.size / countedTasks.length) * 100 : 0;
 
-  const overdueTasksCount = allTasks.filter((task) => {
-    const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
-    return now > endDateTime && !submittedTaskIds.has(task._id.toString());
-  }).length;
-  const overdueRate = allTasks.length > 0 ? (overdueTasksCount / allTasks.length) * 100 : 0;
+  const overdueTasksCount = dueTasks.filter((task) => !submittedTaskIds.has(task._id.toString())).length;
+  const overdueRate = dueTasks.length > 0 ? (overdueTasksCount / dueTasks.length) * 100 : 0;
 
   let status: "on track" | "behind" | "attention" | "critical" = "on track";
   const isFreshStart = totalConductedClasses === 0 && overdueTasksCount === 0 && markedSubmissions.length === 0;
@@ -869,6 +886,8 @@ const getCourseDashboardOverview = async (courseId: string) => {
   if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
 
   const enrolledStudentIds = course.students.map(s => s.toString());
+  // Recalculate first so the counts match what the student list shows.
+  await Promise.all(enrolledStudentIds.map((id) => syncAndGetStudentProgress(courseId, id)));
   const progressRecords = await StudentProgressModel.find({
     course: courseId,
     student: { $in: enrolledStudentIds }
@@ -878,16 +897,10 @@ const getCourseDashboardOverview = async (courseId: string) => {
 
   enrolledStudentIds.forEach((id) => {
     const progress = progressRecords.find(p => p.student.toString() === id);
-    if (progress) {
-      const isFresh = progress.attendanceRate === 0 && progress.avgGrade === 0 && progress.overdueRate === 0;
-      if (isFresh) onTrack++;
-      else {
-        if (progress.status === 'on track') onTrack++;
-        else if (progress.status === 'attention') attention++;
-        else if (progress.status === 'behind') behind++;
-        else if (progress.status === 'critical') critical++;
-      }
-    } else onTrack++;
+    if (progress?.status === 'attention') attention++;
+    else if (progress?.status === 'behind') behind++;
+    else if (progress?.status === 'critical') critical++;
+    else onTrack++;
   });
 
   return { onTrack, attention, behind, critical, totalStudents: enrolledStudentIds.length };
@@ -967,28 +980,49 @@ const getOverallCourseAcademicStats = async (courseId: string) => {
     task: { $in: taskIds },
     student: { $in: studentIds },
   });
-  const potentialSubmissions = allTasks.length * totalStudents;
-
-  const markedSubmissions = allSubmissions.filter(s => s.isMarked);
-  const totalPercentage = markedSubmissions.reduce((acc, curr) => acc + submissionPercentage(curr), 0);
-
-  // Overdue = a task whose deadline has passed and that an enrolled student did not submit.
-  const submitted = new Set(allSubmissions.map((s) => `${s.task.toString()}:${s.student.toString()}`));
+  // Same definitions as each student's own progress: a (task, student) pair counts once the
+  // task is due or that student submitted it; overdue = due and not submitted.
+  const submitted = new Set(
+    allSubmissions.filter((s) => s.student).map((s) => `${s.task.toString()}:${s.student.toString()}`)
+  );
+  let countedPairs = 0;
+  let submittedPairs = 0;
+  let duePairs = 0;
   let overdueCount = 0;
   for (const task of allTasks) {
     const end = parseTaskDateTime(task.endDate, task.endTime);
-    if (!end || now <= end) continue;
+    const due = end !== null && now > end;
     for (const studentId of studentIds) {
-      if (!submitted.has(`${task._id.toString()}:${studentId.toString()}`)) overdueCount++;
+      const done = submitted.has(`${task._id.toString()}:${studentId.toString()}`);
+      if (due || done) countedPairs++;
+      if (done) submittedPairs++;
+      if (due) {
+        duePairs++;
+        if (!done) overdueCount++;
+      }
     }
   }
 
+  // Average grade = mean of each student's own average, so a student with many marked
+  // tasks does not outweigh the others.
+  const perStudent = new Map<string, number[]>();
+  for (const sub of allSubmissions) {
+    if (!sub.isMarked || !sub.student) continue;
+    const key = sub.student.toString();
+    if (!perStudent.has(key)) perStudent.set(key, []);
+    perStudent.get(key)!.push(submissionPercentage(sub));
+  }
+  const studentAverages = [...perStudent.values()].map((list) => list.reduce((a, b) => a + b, 0) / list.length);
+  const avgGrade = studentAverages.length > 0
+    ? studentAverages.reduce((a, b) => a + b, 0) / studentAverages.length
+    : 0;
+
   return {
     totalEnrolled: totalStudents,
-    attendanceRate: totalPotential > 0 ? parseFloat(((presentCount / totalPotential) * 100).toFixed(2)) : 0,
-    homeworkRate: potentialSubmissions > 0 ? parseFloat(((allSubmissions.length / potentialSubmissions) * 100).toFixed(2)) : 0,
-    avgGrade: markedSubmissions.length > 0 ? parseFloat((totalPercentage / markedSubmissions.length).toFixed(2)) : 0,
-    overdueRate: potentialSubmissions > 0 ? parseFloat(((overdueCount / potentialSubmissions) * 100).toFixed(2)) : 0,
+    attendanceRate: percentOf(presentCount, totalPotential),
+    homeworkRate: percentOf(submittedPairs, countedPairs),
+    avgGrade: round2(avgGrade),
+    overdueRate: percentOf(overdueCount, duePairs),
   };
 };
 
@@ -1014,22 +1048,22 @@ const getDetailedTabularReport = async (courseId: string, searchTerm: unknown = 
 
   return (course.students as any[]).filter((s) => s !== null).map((student) => {
     const sId = student._id.toString();
-    const attCount = allAttendance.filter(a => a.student.toString() === sId && (a.status === 'on time' || a.status === 'late')).length;
-    const studentSubs = allSubmissions.filter(s => s.student.toString() === sId);
+    const attCount = allAttendance.filter(a => a.student?.toString() === sId && (a.status === 'on time' || a.status === 'late')).length;
+    const studentSubs = allSubmissions.filter(s => s.student?.toString() === sId);
     const studentHwCount = new Set(
       studentSubs.filter(s => homeworkTaskIds.has(s.task.toString())).map(s => s.task.toString())
     ).size;
     const examMarks = studentSubs.filter(s => s.isMarked && examTaskIds.has(s.task.toString()));
     const avgExam = examMarks.length > 0
       ? Math.round(examMarks.reduce((a, b) => a + submissionPercentage(b), 0) / examMarks.length)
-      : 0;
+      : null;
 
     return {
       studentName: student.fullName,
       attendance: `${String(attCount).padStart(2, '0')}/${String(totalClasses).padStart(2, '0')} (${totalClasses > 0 ? Math.round((attCount/totalClasses)*100) : 0}%)`,
       hwCompleted: `${String(studentHwCount).padStart(2, '0')}/${String(homeworkTaskIds.size).padStart(2, '0')}`,
       hwPending: String(Math.max(0, homeworkTaskIds.size - studentHwCount)).padStart(2, '0'),
-      examGrade: `${avgExam}%`
+      examGrade: avgExam === null ? 'N/A' : `${avgExam}%`
     };
   });
 };
@@ -1048,6 +1082,9 @@ const getDetailedStudentProgress = async (courseId: string, studentId: string) =
         .populate({ path: 'assistantIds', select: 'fullName image contact' }).lean();
 
     if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
+    if (!(course.students || []).some((id: any) => id?.toString() === String(studentId))) {
+        throw new AppError(httpStatus.FORBIDDEN, "This student is not enrolled in this course");
+    }
 
     const progressStats = await syncAndGetStudentProgress(courseId, studentId);
 
@@ -1065,6 +1102,7 @@ const getDetailedStudentProgress = async (courseId: string, studentId: string) =
 
 
 const getStudentDetailedAttendanceFromDB = async (courseId: string, studentId: string) => {
+  await assertStudentEnrolled(courseId, studentId);
   const now = new Date();
   const classes = await ClassModel.find({ course: courseId }).sort({ date: 1 });
   const attendances = await AttendanceModel.find({ course: courseId, student: studentId });
@@ -1092,15 +1130,18 @@ const getStudentDetailedAttendanceFromDB = async (courseId: string, studentId: s
   const onTime = heldRecords.filter(a => a.status === 'on time').length;
   const late = heldRecords.filter(a => a.status === 'late').length;
   const absent = heldRecords.filter(a => a.status === 'absent').length;
+  // Held classes with no attendance record, so the four buckets add up to the total.
+  const notMarked = Math.max(0, totalClasses - onTime - late - absent);
 
-  const getPercent = (val: number) => totalClasses > 0 ? Math.round((val / totalClasses) * 100) : 0;
+  const getPercent = (val: number) => percentOf(val, totalClasses);
 
   return {
     totalCompletedClass: totalClasses,
     stats: {
       onTime: { count: onTime, percentage: getPercent(onTime) },
       late: { count: late, percentage: getPercent(late) },
-      absent: { count: absent, percentage: getPercent(absent) }
+      absent: { count: absent, percentage: getPercent(absent) },
+      notMarked: { count: notMarked, percentage: getPercent(notMarked) }
     },
     attendanceList
   };
@@ -1109,6 +1150,7 @@ const getStudentDetailedAttendanceFromDB = async (courseId: string, studentId: s
 
 
 const getStudentMarksHistoryFromDB = async (courseId: string, studentId: string) => {
+  await assertStudentEnrolled(courseId, studentId);
   // 1. Get all tasks for this course
   const allTasks = await TaskModel.find({ course: courseId })
     .populate({ path: 'createdBy', select: 'fullName image' })
@@ -1139,7 +1181,7 @@ const getStudentMarksHistoryFromDB = async (courseId: string, studentId: string)
       isMarked: submission?.isMarked || false,
       marks: submission?.marks || 0,
       totalMarks: submission?.totalMarks || 0,
-      percentage: submission?.percentage || 0,
+      percentage: submission?.isMarked ? round2(submissionPercentage(submission)) : 0,
       feedback: submission?.feedback || null,
       correctAnswerPdf: submission?.correctAnswerPdf || null,
       answerPdf: submission?.answerPdf || null,

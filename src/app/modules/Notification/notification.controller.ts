@@ -90,28 +90,5 @@ const markSingleAsRead = catchAsync(async (req: Request, res: Response) => {
 });
 
 
-const getAdminNotifications = catchAsync(async (req: Request, res: Response) => {
-  const { page, limit } = readPaging(req.query);
-  const skip = (page - 1) * limit;
 
-
-  const notifications = await NotificationModel.find({ role: 'superAdmin' })
-    .sort({ createdAt: -1 })
-    .skip(skip)
-    .limit(limit);
-
-  const total = await NotificationModel.countDocuments({ role: 'superAdmin' });
-  const totalPages = Math.ceil(total / limit);
-
-  sendResponse(res, {
-    statusCode: httpStatus.OK,
-    success: true,
-    message: 'Admin notifications retrieved successfully',
-    data: {
-      notifications,
-      pagination: { page, limit, total, totalPages },
-    },
-  });
-});
-
-export const NotificationController = { getMyNotifications, markAsRead,markSingleAsRead,getAdminNotifications };
+export const NotificationController = { getMyNotifications, markAsRead, markSingleAsRead };

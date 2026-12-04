@@ -66,34 +66,37 @@ const addMultipleStudents = catchAsync(async (req, res) => {
   const { id } = req.params;
   const { studentIds } = req.body; // Expecting an array of strings
 
-  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+  // A single ID string is accepted too.
+  const list = typeof studentIds === 'string' ? [studentIds] : studentIds;
+  if (!Array.isArray(list) || list.length === 0) {
     throw new AppError(httpStatus.BAD_REQUEST, 'Please provide an array of student IDs');
   }
 
-  const result = await CourseServices.addMultipleStudentsToCourseInDB(id as string, studentIds);
+  const { course, changed } = await CourseServices.addMultipleStudentsToCourseInDB(id as string, list);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
-    message: `${studentIds.length} students added to the course successfully`,
-    data: result,
+    message: `${changed} student(s) added to the course successfully`,
+    data: course,
   });
 });
 const removeMultipleStudents = catchAsync(async (req, res) => {
   const { id } = req.params;
   const { studentIds } = req.body;
 
-  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+  const list = typeof studentIds === 'string' ? [studentIds] : studentIds;
+  if (!Array.isArray(list) || list.length === 0) {
     throw new AppError(httpStatus.BAD_REQUEST, 'Please provide an array of student IDs to remove');
   }
 
-  const result = await CourseServices.removeMultipleStudentsFromCourseInDB(id as string, studentIds);
+  const { course, changed } = await CourseServices.removeMultipleStudentsFromCourseInDB(id as string, list);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
-    message: `${studentIds.length} students removed from the course successfully`,
-    data: result,
+    message: `${changed} student(s) removed from the course successfully`,
+    data: course,
   });
 });
 const getTeacherDashboardStats = catchAsync(async (req, res) => {

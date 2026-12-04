@@ -7,6 +7,15 @@ import { TaskModel } from "../Task/task.model";
 import { IAnnouncement, IComment } from "./announcement.interface";
 import { AnnouncementModel, CommentModel } from "./announcement.model";
 import httpStatus from 'http-status';
+import { UserModel } from "../User/user.model";
+// First 40 characters for a push preview. Counts whole characters (an emoji is never cut
+// in half) and adds "..." only when something was actually cut off.
+const PREVIEW_LENGTH = 40;
+const previewText = (text: unknown) => {
+  const chars = Array.from(String(text ?? '').trim());
+  return chars.length > PREVIEW_LENGTH ? `${chars.slice(0, PREVIEW_LENGTH).join('')}...` : chars.join('');
+};
+
 const createAnnouncementIntoDB = async (payload: IAnnouncement) => {
 
   const isCourseExist = await CourseModel.findById(payload.courseId);
@@ -16,17 +25,21 @@ const createAnnouncementIntoDB = async (payload: IAnnouncement) => {
 
   const result = await AnnouncementModel.create(payload);
 
+  const author = await UserModel.findById(payload.createdBy).select('role').lean();
+  const authorLabel = author?.role === 'assistant' ? 'assistant' : author?.role === 'superAdmin' ? 'admin' : 'teacher';
+  const preview = previewText(payload.details);
+
   // Notify all students in the course
   await sendNotificationToCourse(
     payload.courseId.toString(),
     'New Announcement! 📢',
-    `New update from teacher: "${payload.details.substring(0, 40)}..."`,
+    `New update from ${authorLabel}: "${preview}"`,
     'announcement'
   );  // Notify parents of all students in the course
   await notifyParentsOfCourseStudents(
     payload.courseId.toString(),
     'New Announcement for [StudentName] \ud83d\udce2',
-    `New announcement for [StudentName]: "${payload.details.substring(0, 40)}..."`,
+    `New announcement for [StudentName]: "${preview}"`,
     'announcement'
   );  return result;
 };
@@ -131,8 +144,9 @@ const addCommentIntoDB = async (payload: IComment) => {
   }
 
   let parentComment = null;
+  let threadParentId: unknown = null;
   if (payload.parentCommentId) {
-    parentComment = await CommentModel.findById(payload.parentCommentId).select('user announcementId classId taskId');
+    parentComment = await CommentModel.findById(payload.parentCommentId).select('user announcementId classId taskId parentCommentId');
     if (!parentComment) {
       throw new AppError(httpStatus.NOT_FOUND, "The comment you are trying to reply to does not exist.");
     }
@@ -140,13 +154,16 @@ const addCommentIntoDB = async (payload: IComment) => {
     if (String(parentComment[targetKey] ?? '') !== targetId) {
       throw new AppError(httpStatus.BAD_REQUEST, "The reply must belong to the same post as the comment it answers.");
     }
+    // Threads are one level deep (lists show comments and their replies only), so a reply
+    // to a reply is attached to the top-level comment and stays visible.
+    threadParentId = parentComment.parentCommentId ?? parentComment._id;
   }
 
   const result = await CommentModel.create({
     user: payload.user,
     comment: payload.comment,
     [targetKey]: targetId,
-    parentCommentId: payload.parentCommentId ?? null,
+    parentCommentId: threadParentId,
   } as any);
 
   if (parentComment && parentComment.user.toString() !== payload.user.toString()) {
@@ -173,6 +190,8 @@ const deleteAnnouncementFromDB = async (id: string) => {
   return announcement;
 };
 
+const AUTO_HIDE_REPORTS = 3;
+
 const reportCommentInDB = async (commentId: string, userId: string, reason: string) => {
   const comment = await CommentModel.findById(commentId).select('user');
   if (!comment) {
@@ -192,7 +211,14 @@ const reportCommentInDB = async (commentId: string, userId: string, reason: stri
   if (!updated) {
     throw new AppError(httpStatus.BAD_REQUEST, "You have already reported this comment.");
   }
-  return updated;
+
+  // Reported by AUTO_HIDE_REPORTS different users: hide it from every list.
+  const hidden = await CommentModel.findOneAndUpdate(
+    { _id: commentId, [`reportedBy.${AUTO_HIDE_REPORTS - 1}`]: { $exists: true }, isHidden: { $ne: true } },
+    { $set: { isHidden: true } },
+    { new: true },
+  ).select('-reportedBy');
+  return hidden ?? updated;
 };
 
 export const AnnouncementServices = {

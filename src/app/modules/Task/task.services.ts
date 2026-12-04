@@ -15,7 +15,14 @@ const createTaskIntoDB = async (payload: ITask) => {
   if (!courseExists) {
     throw new AppError(httpStatus.NOT_FOUND, 'Course not found!');
   }
-  const result = await TaskModel.create(payload);
+  // A task posted after its deadline (e.g. to record an offline exam) is not "new work":
+  // no "new task" push and no "deadline passed" alert for it.
+  const end = parseTaskDateTime(payload.endDate, payload.endTime);
+  const alreadyEnded = end !== null && end.getTime() < Date.now();
+
+  const result = await TaskModel.create({ ...payload, deadlineNotified: alreadyEnded });
+  if (alreadyEnded) return result;
+
   await sendNotificationToCourse(
     payload.course.toString(),
     `New ${payload.type.toUpperCase()}! \ud83d\udcdd`,
@@ -41,7 +48,8 @@ const getAllTasksFromDB = async (query: Record<string, unknown>) => {
     .filter()
     .sort()
     .paginate()
-    .fields();
+    .fields()
+    .includeAlso(['endDate', 'endTime']); // the status virtual needs them
 
   const result = await taskQuery.modelQuery;
   const meta = await taskQuery.countTotal();
@@ -141,7 +149,8 @@ const getTasksByCourseFromDB = async (
     .filter()
     .sort()
     .paginate()
-    .fields();
+    .fields()
+    .includeAlso(['endDate', 'endTime']);
 
   const tasks = await taskQuery.modelQuery;
   const meta = await taskQuery.countTotal();

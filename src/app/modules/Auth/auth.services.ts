@@ -12,6 +12,9 @@ import { UserModel, normalizeEmail } from "../User/user.model";
 import { sendMail } from "../../utils/sendMail";
 import config from "../../config";
 import { sendNotificationToAdmins } from "../../utils/sendNotification";
+import crypto from "crypto";
+import { CourseModel } from "../Course/course.model";
+import { deleteUploadedFile } from "../../middleware/upload";
 
 
 // register new user
@@ -26,7 +29,7 @@ import { sendNotificationToAdmins } from "../../utils/sendNotification";
 // payload.fullName=fullName
 //   const refercode = await generateReferCode();
 
-//   const otp = Math.floor(100000 + Math.random() * 900000).toString();
+//   const otp = generateOtp();
 
 //   const newUserData = {
 //     ...payload,
@@ -59,13 +62,24 @@ import { sendNotificationToAdmins } from "../../utils/sendNotification";
 // Wrong OTP guesses allowed before the OTP is discarded (a new one must be requested).
 const MAX_OTP_ATTEMPTS = 5;
 
-const registerFailedOtpAttempt = async (userId: unknown) => {
-  const updated = await UserModel.findByIdAndUpdate(
-    userId,
+/**
+ * Counts one guess for the current OTP *before* it is compared. The counter is raised
+ * atomically and only while it is below the limit, so many parallel requests can never
+ * get more than MAX_OTP_ATTEMPTS guesses. Once the limit is reached the OTP is discarded.
+ */
+const consumeOtpAttempt = async (userId: unknown) => {
+  const claimed = await UserModel.findOneAndUpdate(
+    {
+      _id: userId as any,
+      $or: [
+        { 'verification.attempts': { $lt: MAX_OTP_ATTEMPTS } },
+        { 'verification.attempts': { $exists: false } },
+      ],
+    },
     { $inc: { 'verification.attempts': 1 } },
     { new: true }
-  );
-  if ((updated?.verification?.attempts ?? 0) >= MAX_OTP_ATTEMPTS) {
+  ).select('_id');
+  if (!claimed) {
     await UserModel.findByIdAndUpdate(userId, {
       $set: { 'verification.code': null, 'verification.expireDate': null, 'verification.attempts': 0 },
     });
@@ -82,10 +96,52 @@ const SELF_REGISTER_ROLES = ['student', 'teacher', 'assistant', 'parent'] as con
 // isOtpVerified, status, parentIds, zoom tokens, _id, ...) is ignored.
 const REGISTER_OPTIONAL_FIELDS = ['contact', 'image', 'gender', 'about', 'dob'] as const;
 
+// An account that never verified its email may be registered again after this long
+// (e.g. the user typed a wrong address, or never received the OTP).
+const UNVERIFIED_ACCOUNT_TTL_MS = 10 * 60 * 1000;
+
+/** 6-digit OTP from a cryptographically secure source. */
+export const generateOtp = () => crypto.randomInt(100000, 1000000).toString();
+
+/**
+ * Throws 409 if the email belongs to an account. An account that never verified its OTP,
+ * is older than UNVERIFIED_ACCOUNT_TTL_MS and is not referenced anywhere is removed instead,
+ * so the email can be registered again.
+ */
+const ensureEmailIsFree = async (rawEmail: unknown) => {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return;
+  const existing = await UserModel.findOne({ email }).select('_id isOtpVerified createdAt image');
+  if (!existing) return;
+
+  const createdAt = (existing as any).createdAt as Date | undefined;
+  const isStale =
+    !existing.isOtpVerified &&
+    createdAt instanceof Date &&
+    Date.now() - createdAt.getTime() > UNVERIFIED_ACCOUNT_TTL_MS;
+
+  if (isStale) {
+    const [inCourse, isParent] = await Promise.all([
+      CourseModel.exists({
+        $or: [{ students: existing._id }, { teacherId: existing._id }, { assistantIds: existing._id }],
+      }),
+      UserModel.exists({ parentIds: existing._id }),
+    ]);
+    if (!inCourse && !isParent) {
+      const removed = await UserModel.deleteOne({ _id: existing._id, isOtpVerified: false });
+      if (removed.deletedCount === 1) {
+        await deleteUploadedFile(existing.image);
+        return;
+      }
+    }
+  }
+  throw new AppError(httpStatus.CONFLICT, "This user already exists!");
+};
+
 const registeredUserIntoDB = async (rawPayload: TUser) => {
   const input = (rawPayload ?? {}) as unknown as Record<string, unknown>;
 
-  for (const field of ['firstName', 'lastName', 'email', 'password', 'fcmToken'] as const) {
+  for (const field of ['firstName', 'lastName', 'email', 'password'] as const) {
     if (typeof input[field] !== 'string' || (input[field] as string).trim() === '') {
       throw new AppError(httpStatus.BAD_REQUEST, `${field} is required`);
     }
@@ -102,7 +158,8 @@ const registeredUserIntoDB = async (rawPayload: TUser) => {
     lastName: (input.lastName as string).trim(),
     email: (input.email as string).trim().toLowerCase(),
     password: input.password,
-    fcmToken: (input.fcmToken as string).trim(),
+    // Optional: a device without push support can still register.
+    fcmToken: typeof input.fcmToken === 'string' ? input.fcmToken.trim() : '',
     role: input.role,
   };
   for (const field of REGISTER_OPTIONAL_FIELDS) {
@@ -111,14 +168,11 @@ const registeredUserIntoDB = async (rawPayload: TUser) => {
     }
   }
 
-  const existing = await UserModel.isUserExistsByEmail(payload.email as string);
-  if (existing) {
-    throw new AppError(httpStatus.CONFLICT, "This user already exists!");
-  }
+  await ensureEmailIsFree(payload.email);
 
   // Set default full name
   payload.fullName = `${payload.firstName} ${payload.lastName}`;
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  const otp = generateOtp();
 
   // Logic: Only Teacher and Assistant need Admin Approval
   let userStatus = 'in-progress';
@@ -193,9 +247,9 @@ export const verifyOTPForRegistration = async (email: string, otp: string) => {
   }
 
   //  Compare OTP
+  await consumeOtpAttempt(user._id);
   const isMatch = user.compareVerificationCode(otp);
   if (!isMatch) {
-    await registerFailedOtpAttempt(user._id);
     throw new AppError(httpStatus.UNAUTHORIZED, "OTP not matched, try again");
   }
   // when otp is verified
@@ -277,7 +331,7 @@ const resendOTP = async (email: string) => {
     }
   }
 
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  const otp = generateOtp();
 
   const hashedOtp = bcrypt.hashSync(otp, Number(config.bcrypt_salt_rounds));
 
@@ -336,6 +390,11 @@ if (user.status === 'blocked') {
     );
     await UserModel.findByIdAndUpdate(user._id, { fcmToken: payload.fcmToken });
   }
+  // Logging in with the password cancels a forgot-password reset that was never used.
+  if (user.passwordResetAllowedUntil) {
+    await UserModel.updateOne({ _id: user._id }, { $set: { passwordResetAllowedUntil: null } });
+  }
+
   const jwtPayload = {
     userId: user._id!.toString(),
     role: user?.role,
@@ -469,6 +528,8 @@ const changePassword = async (
     {
       password: newHashedPassword,
       passwordChangedAt: passwordChangedAt,
+      // A pending forgot-password reset is cancelled by any successful password change.
+      passwordResetAllowedUntil: null,
     }
   );
   if (!updated) {
@@ -506,6 +567,9 @@ const resetPassword = async (payload: {
   //   console.log('change pass user',user);
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, "This user is not found !");
+  }
+  if (user.status === "blocked") {
+    throw new AppError(httpStatus.FORBIDDEN, "Your account is blocked by admin!");
   }
 
   //hash new password
@@ -588,6 +652,9 @@ export const forgotPass = async (email: string) => {
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, "User not found");
   }
+  if (user.status === "blocked") {
+    throw new AppError(httpStatus.FORBIDDEN, "Your account is blocked by admin!");
+  }
 
   // Same 30-second cooldown as /resendOtp, so this cannot be used to flood an inbox.
   if (user.verification?.expireDate) {
@@ -602,7 +669,7 @@ export const forgotPass = async (email: string) => {
   }
 
   // 1. Generate 6-digit OTP
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  const otp = generateOtp();
 
   // 2. Save OTP + expiration to user object
   user.verification = {
@@ -625,6 +692,9 @@ export const verifyOTP = async (email: string, otp: string) => {
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, "User not found");
   }
+  if (user.status === "blocked") {
+    throw new AppError(httpStatus.FORBIDDEN, "Your account is blocked by admin!");
+  }
 
   //  Check OTP expiry
   if (
@@ -638,9 +708,9 @@ export const verifyOTP = async (email: string, otp: string) => {
   }
 
   //  Compare OTP
+  await consumeOtpAttempt(user._id);
   const isMatch = user.compareVerificationCode(otp);
   if (!isMatch) {
-    await registerFailedOtpAttempt(user._id);
     throw new AppError(httpStatus.UNAUTHORIZED, "OTP not matched, try again");
   }
 
@@ -657,6 +727,7 @@ export const verifyOTP = async (email: string, otp: string) => {
 
 export const AuthServices = {
   registeredUserIntoDB,
+  ensureEmailIsFree,
   loginUser,
   changePassword,
   refreshToken,
