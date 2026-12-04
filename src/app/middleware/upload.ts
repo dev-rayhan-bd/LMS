@@ -7,6 +7,7 @@ import AppError from '../errors/AppError';
 import httpStatus from 'http-status';
 import s3Client from '../utils/s3';
 import config from '../config';
+import { ALLOWED_UPLOAD_TYPES } from './multer';
 
 const uploadImage = async (
   req: Request,
@@ -18,12 +19,13 @@ const uploadImage = async (
     throw new AppError(httpStatus.BAD_REQUEST, 'Please upload a file');
   }
 
-  const fileExtension = path.extname(target.originalname);
-  // Extract filename without extension and replace spaces/special chars
-  const baseName = path.basename(target.originalname, fileExtension).replace(/[^a-zA-Z0-9]/g, '_');
-  
-  // Create a unique filename: educology/timestamp-originalName.ext
-  const fileName = `educology/${Date.now()}-${baseName}${fileExtension}`;
+  // The stored extension comes from the (allowed) file type, never from the client's file name,
+  // and a random ID keeps names unguessable and collision-free.
+  const fileExtension = ALLOWED_UPLOAD_TYPES[String(target.mimetype).toLowerCase()];
+  if (!fileExtension) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Only images and PDFs are allowed!');
+  }
+  const fileName = `educology/${Date.now()}-${crypto.randomUUID()}${fileExtension}`;
 
   try {
     const upload = new Upload({

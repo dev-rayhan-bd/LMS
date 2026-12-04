@@ -1,17 +1,21 @@
 import { z } from 'zod';
 
+const objectId = (label: string) =>
+  z.string(`${label} is required`).regex(/^[0-9a-fA-F]{24}$/, `Invalid ${label}`);
+
+// One attendance record. Only these fields are stored; anything else is dropped.
 const markAttendanceSchema = z.object({
-  course: z.string("Course ID is required" ),
-  student: z.string("Student ID is required" ),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Invalid date format (YYYY-MM-DD)"),
-time: z.string("Time is required" )
-  .regex(/^(0?[1-9]|1[0-2]):[0-5][0-9]\s?(AM|PM)$/i, "Invalid time format (e.g. 10:30 AM)"),
-  status: z.enum(['absent', 'late', 'on time']),
+  course: objectId("Course ID"),
+  class: objectId("Class ID"),
+  student: objectId("Student ID"),
+  date: z.string("Date is required").trim().min(1, "Date is required"),
+  time: z.string("Time is required").trim().min(1, "Time is required"),
+  status: z.enum(['absent', 'late', 'on time'], "Status must be 'absent', 'late' or 'on time'"),
 });
 
 // array validation for taking all student attendence
 const bulkAttendanceSchema = z.object({
-  attendances: z.array(markAttendanceSchema)
+  attendances: z.array(markAttendanceSchema).min(1, "At least one attendance record is required")
 });
 
 export const AttendanceValidations = {

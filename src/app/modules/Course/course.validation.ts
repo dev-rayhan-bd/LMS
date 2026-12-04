@@ -6,6 +6,7 @@ const createCourseSchema = z.object({
   status: z.enum(['Active', 'Pending', 'Complete']).optional(),
   teacherId: z.string().optional(),
   assistantId: z.string().optional(),
+  assistantIds: z.array(z.string()).optional(),
   students: z.array(z.string()).optional(),
 });
 
@@ -14,7 +15,7 @@ const updateCourseSchema = z.object({
   subjectName: z.string().optional(),
   status: z.enum(['Active', 'Pending', 'Complete']).optional(),
   teacherId: z.string().optional(),
-  assistantId: z.string().optional(),
+  // Assistants are not editable here; use /assign-assistant and /remove-assistant.
   students: z.array(z.string()).optional(),
 });
 const addStudentsSchema = z.object({

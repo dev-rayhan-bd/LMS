@@ -36,7 +36,7 @@ const sendEmail = async ({ from, to, subject, text, html }: MailOptions): Promis
     return true;
   } catch (error: any) {
     console.error('Error sending mail: ', error);
-    throw new AppError(httpStatus.BAD_REQUEST, 'Failed to send email');
+    throw new AppError(httpStatus.SERVICE_UNAVAILABLE, 'Failed to send email');
   }
 };
 

@@ -26,9 +26,9 @@ router.get('/allFaq', FaqControllers.getAllFaq);
 router.get('/single-faq/:id',FaqControllers.getSingleFAQ);
 
 
-router.delete('/delete-faq/:id',FaqControllers.deleteFaq);
+router.delete('/delete-faq/:id', auth(USER_ROLE.superAdmin), FaqControllers.deleteFaq);
 router.patch('/update-faq/:id',
-  
+    auth(USER_ROLE.superAdmin),
     FaqControllers.editFaq);
 
 export const FaqRoutes = router;

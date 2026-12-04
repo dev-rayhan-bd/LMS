@@ -1,105 +1,80 @@
-import { NextFunction, Request, Response } from 'express';
-
-
-
+import { Request, Response } from 'express';
 import httpStatus from 'http-status';
 import catchAsync from '../../utils/catchAsync';
-
 import sendResponse from '../../utils/sendResponse';
+import AppError from '../../errors/AppError';
 import { FAQServices } from './faq.services';
 
+// Only the question and the answer are stored; both must be non-empty text when sent.
+const pickFaqFields = (body: any, requireAll: boolean) => {
+  const payload: Record<string, string> = {};
+  for (const key of ['Ques', 'Answere'] as const) {
+    const value = body?.[key];
+    if (value === undefined) {
+      if (requireAll) throw new AppError(httpStatus.BAD_REQUEST, `${key} is required`);
+      continue;
+    }
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new AppError(httpStatus.BAD_REQUEST, `${key} must be a non-empty text`);
+    }
+    payload[key] = value.trim();
+  }
+  return payload as any;
+};
 
-
-
-const getAllFaq = catchAsync(async(req:Request,res:Response)=>{
-
+const getAllFaq = catchAsync(async (req: Request, res: Response) => {
   const result = await FAQServices.getAllFAQFromDB(req?.query);
   sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'FAQ retrived succesfully!',
-      data: result,
-    });
+    statusCode: httpStatus.OK,
+    success: true,
+    message: 'FAQ retrived succesfully!',
+    data: result,
+  });
+});
 
-})
-const getSingleFAQ = catchAsync(async(req:Request,res:Response)=>{
+const getSingleFAQ = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
   const result = await FAQServices.getSingleFAQFromDB(id as string);
   sendResponse(res, {
-      statusCode: httpStatus.OK,
-      success: true,
-      message: 'FAQ retrived succesfully!',
-      data: result,
-    });
+    statusCode: httpStatus.OK,
+    success: true,
+    message: 'FAQ retrived succesfully!',
+    data: result,
+  });
+});
 
-})
-
-
-const createFAQ = async (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-) => {
-//   console.log("create revieew-->",req.body);
-  const path = `${req.protocol}://${req.get('host')}/uploads/${req.file?.filename}`;
-const payload = req.body
-payload.image = path
-payload.user = req?.user?.userId
-  try {
-    const result = await  FAQServices.addFAQIntoDB(payload);
-
-    sendResponse(res, {
-      success: true,
-      message: 'FAQ Created Successfull',
-      statusCode: httpStatus.CREATED,
-      data: result,
-    });
-  } catch (err) {
-    next(err);
-  }
-};
+const createFAQ = catchAsync(async (req: Request, res: Response) => {
+  const result = await FAQServices.addFAQIntoDB(pickFaqFields(req.body, true));
+  sendResponse(res, {
+    success: true,
+    message: 'FAQ Created Successfull',
+    statusCode: httpStatus.CREATED,
+    data: result,
+  });
+});
 
 const deleteFaq = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
-
   const result = await FAQServices.deleteFAQFromDB(id as string);
-
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
     message: 'FAQ deleted successfully!',
     data: result,
   });
-})
+});
 
-const editFaq = async (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-) => {
-//   console.log("create revieew-->",req.body);
-  try {
- 
-  const {id} = req.params;
-  const path = `${req.protocol}://${req.get('host')}/uploads/${req.file?.filename}`;
-const payload = req.body;
-payload.image = path;
-
-
-    // console.log("Data with file paths: ", data);
-    
-    const result = await FAQServices.updateFAQFromDB(id as string,payload)
-    sendResponse(res, {
-      success: true,
-      message: `FAQ Edited Succesfull`,
-      statusCode: httpStatus.OK,
-      data: result,
-    });
-  } catch (err) {
-    next(err);
-  }
-};
+const editFaq = catchAsync(async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const result = await FAQServices.updateFAQFromDB(id as string, pickFaqFields(req.body, false));
+  sendResponse(res, {
+    success: true,
+    message: `FAQ Edited Succesfull`,
+    statusCode: httpStatus.OK,
+    data: result,
+  });
+});
 
 export const FaqControllers = {
-createFAQ,editFaq,getAllFaq,getSingleFAQ,deleteFaq
+  createFAQ, editFaq, getAllFaq, getSingleFAQ, deleteFaq
 };

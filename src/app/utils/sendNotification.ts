@@ -167,11 +167,28 @@ export const sendPushNotification = async (
         },
         token: user.fcmToken,
       };
-      await admin.messaging().send(payload);
-      console.log(`✅ Push Notification sent to: ${user.fcmToken}`);
+      if (!admin.apps.length) return; // Firebase not configured: the in-app notification is still saved
+      try {
+        await admin.messaging().send(payload);
+      } catch (error: any) {
+        const code = error?.errorInfo?.code ?? error?.code;
+        // The device token is dead (app uninstalled / token rotated): stop sending to it.
+        if (
+          code === 'messaging/registration-token-not-registered' ||
+          code === 'messaging/invalid-registration-token' ||
+          code === 'messaging/invalid-argument'
+        ) {
+          await UserModel.updateOne(
+            { _id: receiverId, fcmToken: user.fcmToken },
+            { $set: { fcmToken: '' } },
+          );
+        } else {
+          throw error;
+        }
+      }
     }
-  } catch (error) {
-    console.error("FCM Notification Error:", error);
+  } catch (error: any) {
+    console.error("FCM Notification Error:", error?.message ?? error);
   }
 };
 
@@ -182,15 +199,19 @@ export const sendNotificationToCourse = async (
   message: string,
   type: TNotificationType
 ) => {
-  const course = await CourseModel.findById(courseId).populate('students');
-  if (course && course.students) {
-    await Promise.all(
-      course.students.map((student: any) => 
-        sendPushNotification(student._id.toString(), title, message, type)
-      )
-    );
+  try {
+    const course = await CourseModel.findById(courseId).select('students').lean();
+    if (course && course.students) {
+      await Promise.all(
+        course.students.map((studentId: any) =>
+          sendPushNotification(studentId.toString(), title, message, type)
+        )
+      );
+    }
+  } catch (error: any) {
+    console.error("Course Notification Error:", error?.message ?? error);
   }
-}; 
+};
 
 // Notify parents of all students enrolled in a course
 export const notifyParentsOfCourseStudents = async (
@@ -199,27 +220,31 @@ export const notifyParentsOfCourseStudents = async (
   message: string,
   type: TNotificationType
 ) => {
-  const course = await CourseModel.findById(courseId).populate({
-    path: 'students',
-    select: 'parentIds fullName',
-  });
-  if (course && course.students) {
-    const notificationPromises: Promise<void>[] = [];
-    for (const student of course.students as any[]) {
-      if (student.parentIds && student.parentIds.length > 0) {
-        for (const parentId of student.parentIds) {
-          notificationPromises.push(
-            sendPushNotification(
-              parentId.toString(),
-              title,
-              message.replace("[StudentName]", student.fullName || "Your child"),
-              type
-            )
-          );
+  try {
+    const course = await CourseModel.findById(courseId).populate({
+      path: 'students',
+      select: 'parentIds fullName',
+    });
+    if (course && course.students) {
+      const notificationPromises: Promise<void>[] = [];
+      for (const student of course.students as any[]) {
+        if (student.parentIds && student.parentIds.length > 0) {
+          for (const parentId of student.parentIds) {
+            notificationPromises.push(
+              sendPushNotification(
+                parentId.toString(),
+                title,
+                message.replace("[StudentName]", student.fullName || "Your child"),
+                type
+              )
+            );
+          }
         }
       }
+      await Promise.all(notificationPromises);
     }
-    await Promise.all(notificationPromises);
+  } catch (error: any) {
+    console.error("Parent Notification Error:", error?.message ?? error);
   }
 };
 
@@ -228,19 +253,23 @@ export const notifyParentsOfProfileChange = async (
   studentId: string,
   changedFields: string[]
 ) => {
-  const student = await UserModel.findById(studentId).select('parentIds fullName');
-  if (student && student.parentIds && student.parentIds.length > 0) {
-    const fieldList = changedFields.join(', ');
-    await Promise.all(
-      student.parentIds.map((parentId) =>
-        sendPushNotification(
-          parentId.toString(),
-          'Profile Updated 📝',
-          `${student.fullName || "Your child"}'s profile has been updated. Changed: ${fieldList}.`,
-          'general'
+  try {
+    const student = await UserModel.findById(studentId).select('parentIds fullName');
+    if (student && student.parentIds && student.parentIds.length > 0) {
+      const fieldList = changedFields.join(', ');
+      await Promise.all(
+        student.parentIds.map((parentId) =>
+          sendPushNotification(
+            parentId.toString(),
+            'Profile Updated 📝',
+            `${student.fullName || "Your child"}'s profile has been updated. Changed: ${fieldList}.`,
+            'general'
+          )
         )
-      )
-    );
+      );
+    }
+  } catch (error: any) {
+    console.error("Parent Notification Error:", error?.message ?? error);
   }
 };
 
@@ -269,17 +298,21 @@ export const notifyParentOfStudent = async (
   message: string,
   type: 'task' | 'class' | 'announcement' | 'result' | 'general'
 ) => {
-  const student = await UserModel.findById(studentId).select('parentIds fullName');
-  if (student && student.parentIds && student.parentIds.length > 0) {
-    await Promise.all(
-      student.parentIds.map((parentId) =>
-        sendPushNotification(
-          parentId.toString(),
-          title,
-          message.replace("[StudentName]", student.fullName || "Your child"),
-          type
+  try {
+    const student = await UserModel.findById(studentId).select('parentIds fullName');
+    if (student && student.parentIds && student.parentIds.length > 0) {
+      await Promise.all(
+        student.parentIds.map((parentId) =>
+          sendPushNotification(
+            parentId.toString(),
+            title,
+            message.replace("[StudentName]", student.fullName || "Your child"),
+            type
+          )
         )
-      )
-    );
+      );
+    }
+  } catch (error: any) {
+    console.error("Parent Notification Error:", error?.message ?? error);
   }
 };

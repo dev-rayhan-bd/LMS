@@ -44,12 +44,15 @@ const getAnnouncementsByCourseFromDB = async (courseId: string, query: Record<st
     { 
       path: 'comments', 
       strictPopulate: false, // Fixes the "StrictPopulateError"
-      match: { parentCommentId: null }, // Only top-level comments
+      match: { parentCommentId: null, isHidden: { $ne: true } }, // Only top-level, visible comments
+      select: '-reportedBy',
       populate: [
         { path: 'user', select: 'fullName image role' },
         { 
           path: 'replies', 
           strictPopulate: false, // Allows populating nested replies virtual
+          match: { isHidden: { $ne: true } },
+          select: '-reportedBy',
           populate: { path: 'user', select: 'fullName image role' } 
         }
       ] 
@@ -96,88 +99,100 @@ const getAnnouncementsByCourseFromDB = async (courseId: string, query: Record<st
 
 
 
+const COMMENT_TARGETS = ['announcementId', 'classId', 'taskId'] as const;
+
 const addCommentIntoDB = async (payload: IComment) => {
- 
-  if (payload.announcementId) {
-    const isAnnouncementExist = await AnnouncementModel.findById(payload.announcementId);
+  // A comment belongs to exactly one announcement, class or task.
+  const targets = COMMENT_TARGETS.filter((key) => !!payload[key]);
+  if (targets.length === 0) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Please provide announcementId, classId, or taskId.");
+  }
+  if (targets.length > 1) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Provide only one of announcementId, classId or taskId.");
+  }
+  const targetKey = targets[0];
+  const targetId = String(payload[targetKey]);
+
+  if (targetKey === 'announcementId') {
+    const isAnnouncementExist = await AnnouncementModel.exists({ _id: targetId });
     if (!isAnnouncementExist) {
       throw new AppError(httpStatus.NOT_FOUND, "Announcement not found!");
     }
-  } 
-  else if (payload.classId) {
-    const isClassExist = await ClassModel.findById(payload.classId);
+  } else if (targetKey === 'classId') {
+    const isClassExist = await ClassModel.exists({ _id: targetId });
     if (!isClassExist) {
       throw new AppError(httpStatus.NOT_FOUND, "Class not found!");
     }
-  } 
-  else if (payload.taskId) {
-    const isTaskExist = await TaskModel.findById(payload.taskId);
+  } else {
+    const isTaskExist = await TaskModel.exists({ _id: targetId });
     if (!isTaskExist) {
       throw new AppError(httpStatus.NOT_FOUND, "Task not found!");
     }
-  } 
-  else {
-
-    throw new AppError(httpStatus.BAD_REQUEST, "Please provide announcementId, classId, or taskId.");
   }
 
-
+  let parentComment = null;
   if (payload.parentCommentId) {
-    const isParentCommentExist = await CommentModel.findById(payload.parentCommentId);
-    if (!isParentCommentExist) {
+    parentComment = await CommentModel.findById(payload.parentCommentId).select('user announcementId classId taskId');
+    if (!parentComment) {
       throw new AppError(httpStatus.NOT_FOUND, "The comment you are trying to reply to does not exist.");
     }
-  }
-
-
-  const result = await CommentModel.create(payload);
-
- 
-  if (payload.parentCommentId) {
-    const parentComment = await CommentModel.findById(payload.parentCommentId);
-    if (parentComment) {
-      await sendPushNotification(
-        parentComment.user.toString(),
-        'New Reply on your comment! 💬',
-        `Someone replied to your comment.`,
-        'general'
-      );
+    // A reply must stay in the same thread as the comment it answers.
+    if (String(parentComment[targetKey] ?? '') !== targetId) {
+      throw new AppError(httpStatus.BAD_REQUEST, "The reply must belong to the same post as the comment it answers.");
     }
   }
 
-  return await result.populate('user', 'fullName image role');
+  const result = await CommentModel.create({
+    user: payload.user,
+    comment: payload.comment,
+    [targetKey]: targetId,
+    parentCommentId: payload.parentCommentId ?? null,
+  } as any);
+
+  if (parentComment && parentComment.user.toString() !== payload.user.toString()) {
+    await sendPushNotification(
+      parentComment.user.toString(),
+      'New Reply on your comment! 💬',
+      `Someone replied to your comment.`,
+      'general'
+    );
+  }
+
+  await result.populate('user', 'fullName image role');
+  const comment = result.toObject();
+  delete (comment as any).reportedBy;
+  return comment;
 };
 
 const deleteAnnouncementFromDB = async (id: string) => {
-  await CommentModel.deleteMany({ announcementId: id }); // Delete associated comments first
-  return await AnnouncementModel.findByIdAndDelete(id);
+  const announcement = await AnnouncementModel.findByIdAndDelete(id);
+  if (!announcement) {
+    throw new AppError(httpStatus.NOT_FOUND, "Announcement not found!");
+  }
+  await CommentModel.deleteMany({ announcementId: id }); // Delete associated comments
+  return announcement;
 };
 
 const reportCommentInDB = async (commentId: string, userId: string, reason: string) => {
-  const comment = await CommentModel.findById(commentId);
+  const comment = await CommentModel.findById(commentId).select('user');
   if (!comment) {
     throw new AppError(httpStatus.NOT_FOUND, "Comment not found!");
   }
-
-  // Check if the user already reported this comment
-  const alreadyReported = comment.reportedBy?.find(
-    (report) => report.user.toString() === userId
-  );
-
-  if (alreadyReported) {
-    throw new AppError(httpStatus.BAD_REQUEST, "You have already reported this comment.");
+  if (comment.user.toString() === userId) {
+    throw new AppError(httpStatus.BAD_REQUEST, "You cannot report your own comment.");
   }
 
-  // Add the report
-  comment.reportedBy = comment.reportedBy || [];
-  comment.reportedBy.push({
-    user: userId as any,
-    reason,
-    createdAt: new Date()
-  });
+  // Atomic: the report is only added if this user has not reported the comment yet.
+  const updated = await CommentModel.findOneAndUpdate(
+    { _id: commentId, 'reportedBy.user': { $ne: userId } },
+    { $push: { reportedBy: { user: userId, reason, createdAt: new Date() } } },
+    { new: true },
+  ).select('-reportedBy');
 
-  await comment.save();
-  return comment;
+  if (!updated) {
+    throw new AppError(httpStatus.BAD_REQUEST, "You have already reported this comment.");
+  }
+  return updated;
 };
 
 export const AnnouncementServices = {

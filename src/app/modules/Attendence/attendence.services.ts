@@ -32,40 +32,67 @@ import { ClassModel } from "../Class/class.model";
 //   return results;
 // };
 const markAttendanceInDB = async (attendances: IAttendance[]) => {
-  const results = [];
-  
+  if (!Array.isArray(attendances) || attendances.length === 0) {
+    throw new AppError(httpStatus.BAD_REQUEST, "At least one attendance record is required");
+  }
+
+  // 1. Check every record before writing any, so a bad record cannot leave a half-saved batch.
+  const classCache = new Map<string, { title: string; students: Set<string> }>();
   for (const data of attendances) {
-
-    const isClassBelongsToCourse = await ClassModel.findOne({
-      _id: data.class,
-      course: data.course
-    });
-
-    if (!isClassBelongsToCourse) {
+    const key = `${data.class}:${data.course}`;
+    let info = classCache.get(key);
+    if (!info) {
+      const cls = await ClassModel.findOne({ _id: data.class, course: data.course }).select('title');
+      if (!cls) {
+        throw new AppError(
+          httpStatus.BAD_REQUEST,
+          `Class ID ${data.class} does not belong to Course ID ${data.course}`
+        );
+      }
+      const course = await CourseModel.findById(data.course).select('students').lean();
+      info = {
+        title: cls.title,
+        students: new Set((course?.students ?? []).map((s: any) => s.toString())),
+      };
+      classCache.set(key, info);
+    }
+    if (!info.students.has(data.student.toString())) {
       throw new AppError(
-        httpStatus.BAD_REQUEST, 
-        `Class ID ${data.class} does not belong to Course ID ${data.course}`
+        httpStatus.BAD_REQUEST,
+        `Student ID ${data.student} is not enrolled in Course ID ${data.course}`
       );
     }
+  }
 
+  // 2. Save. Only whitelisted fields are written.
+  const results = [];
+  for (const data of attendances) {
+    const record = {
+      course: data.course,
+      class: data.class,
+      student: data.student,
+      date: data.date,
+      time: data.time,
+      status: data.status,
+      markedBy: data.markedBy,
+    };
 
-    const res = await AttendanceModel.findOneAndUpdate(
-      { 
-        class: data.class, 
-        student: data.student 
-      }, 
-      data,
-      { upsert: true, new: true }
+    const previous = await AttendanceModel.findOneAndUpdate(
+      { class: data.class, student: data.student },
+      record,
+      { upsert: true, new: false, runValidators: true, setDefaultsOnInsert: true }
     );
+    const res = await AttendanceModel.findOne({ class: data.class, student: data.student });
 
-  
-    if (res) {
-        await notifyParentOfStudent(
-            data.student.toString(),
-            'Attendance Alert 🔔',
-            `Your child has been marked "${data.status}" for class: ${isClassBelongsToCourse.title}`,
-            'general'
-        );
+    // Tell the parents only when the status is new or actually changed.
+    if (res && previous?.status !== res.status) {
+      const info = classCache.get(`${data.class}:${data.course}`);
+      await notifyParentOfStudent(
+        data.student.toString(),
+        'Attendance Alert 🔔',
+        `Your child has been marked "${data.status}" for class: ${info?.title ?? ''}`,
+        'general'
+      );
     }
 
     results.push(res);
@@ -73,9 +100,16 @@ const markAttendanceInDB = async (attendances: IAttendance[]) => {
   return results;
 };
 
-const getAllAttendanceFromDB = async (query: Record<string, unknown>) => {
+// `allowedCourseIds` limits results to those courses (used for teachers and assistants, who may only
+// see attendance of courses they are assigned to). Wrapped in $and so a `course` query
+// filter can narrow the results but never widen them.
+const getAllAttendanceFromDB = async (
+  query: Record<string, unknown>,
+  allowedCourseIds?: mongoose.Types.ObjectId[]
+) => {
+  const baseFilter = allowedCourseIds ? { $and: [{ course: { $in: allowedCourseIds } }] } : {};
   const attendanceQuery = new QueryBuilder(
-    AttendanceModel.find(),
+    AttendanceModel.find(baseFilter),
     query
   )
     .filter()
@@ -128,11 +162,21 @@ const getStudentAttendanceFromDB = async (studentId: string, query: Record<strin
 
 
 const getAttendanceStatsFromDB = async (courseId: string, studentId?: string) => {
+  if (!mongoose.isObjectIdOrHexString(courseId)) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid course ID');
+  }
+  if (studentId && !mongoose.isObjectIdOrHexString(studentId)) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid student ID');
+  }
   const matchQuery: any = { course: new mongoose.Types.ObjectId(courseId) };
-  
+
 
   if (studentId) {
     matchQuery.student = new mongoose.Types.ObjectId(studentId);
+  } else {
+    // Course-wide numbers only count students who are still enrolled.
+    const course = await CourseModel.findById(courseId).select('students').lean();
+    matchQuery.student = { $in: course?.students ?? [] };
   }
 
   const stats = await AttendanceModel.aggregate([
@@ -255,7 +299,9 @@ const getCourseAttendanceListFromDB = async (classId: string) => {
   });
 
 
-  const studentList = (course.students as any[]).map((student) => {
+  const enrolledStudents = (course.students as any[]).filter((s) => s !== null); // deleted accounts
+
+  const studentList = enrolledStudents.map((student) => {
 
     const record = attendanceRecords.find(
       (r) => r.student.toString() === student._id.toString()
@@ -275,7 +321,7 @@ const getCourseAttendanceListFromDB = async (classId: string) => {
   });
 
 
-  const totalStudents = course.students.length;
+  const totalStudents = enrolledStudents.length;
   const onTimeCount = studentList.filter(s => s.status === 'on time').length;
   const lateCount = studentList.filter(s => s.status === 'late').length;
   const absentCount = studentList.filter(s => s.status === 'absent').length;

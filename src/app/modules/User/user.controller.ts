@@ -97,7 +97,7 @@ const toggleUserBlock = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
   const { status } = req.body;
 
-  const result = await UserServices.blockUserFromDB(id as string, status);
+  const result = await UserServices.blockUserFromDB(id as string, status, req.user?.userId);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,

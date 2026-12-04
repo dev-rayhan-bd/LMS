@@ -54,7 +54,7 @@
 //   // 6. Calculate Overdue Tasks Rate (%)
 //   const now = new Date();
 //   const overdueTasksCount = allTasks.filter((task) => {
-//     const endDateTime = new Date(`${task.endDate}T${task.endTime}`);
+//     const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 //     return now > endDateTime && !submittedTaskIds.includes(task._id.toString());
 //   }).length;
 //   const overdueRate =
@@ -403,7 +403,7 @@
 //   let totalOverdueCount = 0;
 
 //   allTasks.forEach(task => {
-//     const endDateTime = new Date(`${task.endDate}T${task.endTime}`);
+//     const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 //     if (now > endDateTime) {
 //       // Find students who did NOT submit this specific task
 //       const submissionsForThisTask = allSubmissions.filter(
@@ -546,7 +546,7 @@
 
 //     // Count tasks that are already past their deadline but not submitted
 //     const missingCount = tasksThisWeek.filter(task => {
-//         const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+//         const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 //         return now > endDateTime && !submittedTaskIds.includes(task._id.toString());
 //     }).length;
 
@@ -635,7 +635,7 @@
 //   const marksHistory = allTasks.map(task => {
 //     const submission = submissions.find(s => s.task.toString() === task._id.toString());
 //     const now = new Date();
-//     const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+//     const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 
 //     let uiStatus = "Not Submitted";
 //     if (submission) {
@@ -724,9 +724,10 @@ import { SubmissionModel } from "../Submission/submission.model";
 import { StudentProgressModel } from "./report.model";
 import { AttendanceModel } from "../Attendence/attendence.model";
 import { CourseModel } from "../Course/course.model";
-import { UserModel } from "../User/user.model";
+import { UserModel, SAFE_USER_SELECT } from "../User/user.model";
 import { ClassModel } from "../Class/class.model";
 import AppError from "../../errors/AppError";
+import { parseTaskDateTime, toLocalYmd } from '../../utils/taskDateTime';
 
 
 const getMissingTasksMessage = async (courseId: string, studentId: string, studentName: string) => {
@@ -742,8 +743,9 @@ const getMissingTasksMessage = async (courseId: string, studentId: string, stude
     const tasksThisWeek = await TaskModel.find({
         course: courseId,
         endDate: { 
-            $gte: startOfWeek.toISOString().split('T')[0], 
-            $lte: endOfWeek.toISOString().split('T')[0] 
+            // Week bounds as Egypt calendar days (task endDate is an Egypt "YYYY-MM-DD").
+            $gte: toLocalYmd(startOfWeek),
+            $lte: toLocalYmd(endOfWeek)
         }
     });
 
@@ -753,7 +755,7 @@ const getMissingTasksMessage = async (courseId: string, studentId: string, stude
     })).map(s => s.task.toString());
 
     const missingCount = tasksThisWeek.filter(task => {
-        const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+        const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
         return now > endDateTime && !submittedTaskIds.includes(task._id.toString());
     }).length;
 
@@ -764,9 +766,47 @@ const getMissingTasksMessage = async (courseId: string, studentId: string, stude
 };
 
 
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Search text comes from the query string; arrays/objects are ignored and the text is
+// matched literally (no regex injection).
+const searchRegex = (searchTerm: unknown) =>
+  typeof searchTerm === 'string' && searchTerm.trim() !== ''
+    ? { $regex: escapeRegex(searchTerm.trim()), $options: 'i' }
+    : null;
+
+// A class counts as held once its start time (date + time) has passed.
+const classStartsAt = (cls: { date?: Date | null; time?: string | null }): Date | null => {
+  if (!(cls.date instanceof Date) || Number.isNaN(cls.date.getTime())) return null;
+  return parseTaskDateTime(cls.date.toISOString().slice(0, 10), cls.time) ?? cls.date;
+};
+
+const getHeldClassIds = async (courseId: string, now: Date = new Date()) => {
+  const classes = await ClassModel.find({ course: courseId }).select('_id date time').lean();
+  return classes
+    .filter((cls) => {
+      const start = classStartsAt(cls as any);
+      return start !== null && start <= now;
+    })
+    .map((cls) => cls._id);
+};
+
+// Percentage of a marked submission (stored when it was marked; recomputed for old records).
+const submissionPercentage = (s: { percentage?: number; marks?: number; totalMarks?: number }) => {
+  if (typeof s.percentage === 'number' && s.percentage > 0) return s.percentage;
+  if (s.totalMarks && s.totalMarks > 0) return ((s.marks || 0) / s.totalMarks) * 100;
+  return 0;
+};
+
+const SUBMISSION_LABELS: Record<string, string> = {
+  'in time': 'Submitted on time',
+  late: 'Late submitted',
+  offline: 'Submitted offline',
+};
+
 const syncAndGetStudentProgress = async (courseId: string, studentId: string) => {
-  const courseClasses = await ClassModel.find({ course: courseId }).select('_id');
-  const classIds = courseClasses.map(c => c._id);
+  const now = new Date();
+  const classIds = await getHeldClassIds(courseId, now);
   const totalConductedClasses = classIds.length;
 
   const presentRecords = await AttendanceModel.countDocuments({
@@ -778,29 +818,34 @@ const syncAndGetStudentProgress = async (courseId: string, studentId: string) =>
   const attendanceRate = totalConductedClasses > 0 ? (presentRecords / totalConductedClasses) * 100 : 0;
 
   const allTasks = await TaskModel.find({ course: courseId });
-  const submissions = await SubmissionModel.find({ course: courseId, student: studentId });
+  const taskIds = new Set(allTasks.map((t) => t._id.toString()));
+  // Only submissions for tasks that still exist in this course count.
+  const submissions = (await SubmissionModel.find({ course: courseId, student: studentId }))
+    .filter((s) => taskIds.has(s.task.toString()));
+  const submittedTaskIds = new Set(submissions.map((s) => s.task.toString()));
 
   const markedSubmissions = submissions.filter((s) => s.isMarked);
-  const avgGrade = markedSubmissions.length > 0 
-    ? (markedSubmissions.reduce((acc, curr) => acc + (curr.marks || 0), 0) / markedSubmissions.length) 
+  const avgGrade = markedSubmissions.length > 0
+    ? (markedSubmissions.reduce((acc, curr) => acc + submissionPercentage(curr), 0) / markedSubmissions.length)
     : 0;
 
-  const homeworkCompletedRate = allTasks.length > 0 ? (submissions.length / allTasks.length) * 100 : 0;
+  const homeworkCompletedRate = allTasks.length > 0 ? (submittedTaskIds.size / allTasks.length) * 100 : 0;
 
-  const now = new Date();
   const overdueTasksCount = allTasks.filter((task) => {
-    const endDateTime = new Date(`${task.endDate}T${task.endTime}`);
-    return now > endDateTime && !submissions.some(s => s.task.toString() === task._id.toString());
+    const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
+    return now > endDateTime && !submittedTaskIds.has(task._id.toString());
   }).length;
   const overdueRate = allTasks.length > 0 ? (overdueTasksCount / allTasks.length) * 100 : 0;
 
   let status: "on track" | "behind" | "attention" | "critical" = "on track";
-  const isFreshStart = totalConductedClasses === 0 && overdueTasksCount === 0;
+  const isFreshStart = totalConductedClasses === 0 && overdueTasksCount === 0 && markedSubmissions.length === 0;
+  // Attendance only counts once at least one class has been held.
+  const hasAttendance = totalConductedClasses > 0;
 
   if (!isFreshStart) {
-    if (attendanceRate < 70 || (markedSubmissions.length > 0 && avgGrade < 40)) status = "critical";
-    else if (attendanceRate < 80 || overdueTasksCount >= 3) status = "attention";
-    else if (attendanceRate < 90 || overdueTasksCount >= 1) status = "behind";
+    if ((hasAttendance && attendanceRate < 70) || (markedSubmissions.length > 0 && avgGrade < 40)) status = "critical";
+    else if ((hasAttendance && attendanceRate < 80) || overdueTasksCount >= 3) status = "attention";
+    else if ((hasAttendance && attendanceRate < 90) || overdueTasksCount >= 1) status = "behind";
   }
 
   return await StudentProgressModel.findOneAndUpdate(
@@ -812,7 +857,7 @@ const syncAndGetStudentProgress = async (courseId: string, studentId: string) =>
       avgGrade: parseFloat(avgGrade.toFixed(2)),
       overdueRate: parseFloat(overdueRate.toFixed(2)),
       totalTasks: allTasks.length,
-      completedTasks: submissions.length,
+      completedTasks: submittedTaskIds.size,
     },
     { upsert: true, new: true }
   );
@@ -821,7 +866,7 @@ const syncAndGetStudentProgress = async (courseId: string, studentId: string) =>
 
 const getCourseDashboardOverview = async (courseId: string) => {
   const course = await CourseModel.findById(courseId).select('students');
-  if (!course) throw new Error("Course not found");
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
 
   const enrolledStudentIds = course.students.map(s => s.toString());
   const progressRecords = await StudentProgressModel.find({
@@ -849,39 +894,35 @@ const getCourseDashboardOverview = async (courseId: string) => {
 };
 
 
-const getStudentListWithStatus = async (courseId: string, searchTerm: string = '') => {
-    let matchQuery: any = {};
-    if (searchTerm) {
-        matchQuery = {
-            $or: [
-                { fullName: { $regex: searchTerm, $options: 'i' } },
-                { email: { $regex: searchTerm, $options: 'i' } }
-            ]
-        };
-    }
+const getStudentListWithStatus = async (courseId: string, searchTerm: unknown = '') => {
+    const pattern = searchRegex(searchTerm);
+    const matchQuery: any = pattern ? { $or: [{ fullName: pattern }, { email: pattern }] } : {};
 
     const course = await CourseModel.findById(courseId)
-        .populate({ 
+        .populate({
             path: 'students',
             match: matchQuery,
             select: 'fullName email image contact'
         })
         .populate({ path: 'teacherId', select: 'fullName image contact email' })
         .populate({ path: 'assistantId', select: 'fullName image contact email' })
+        .populate({ path: 'assistantIds', select: 'fullName image contact email' })
         .lean();
-    
-    if (!course) throw new Error("Course not found");
+
+    if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
 
     const validStudents = (course.students as any[]).filter(s => s !== null);
 
-    // FIX: Calculate and sync all progress for these students before fetching from DB
+    // Recalculate every listed student's progress so the list is up to date.
     await Promise.all(validStudents.map(student => syncAndGetStudentProgress(courseId, student._id.toString())));
 
-    const progressRecords = await StudentProgressModel.find({ course: courseId }).lean();
+    const progressRecords = await StudentProgressModel.find({
+        course: courseId,
+        student: { $in: validStudents.map((s) => s._id) },
+    }).lean();
 
     const studentList = validStudents.map((student) => {
         const progress = progressRecords.find((p) => p.student.toString() === student._id.toString());
-        // Since we just synced, 'progress' will be up-to-date. If somehow missing, default to 0.
 
         return {
             _id: progress?._id || null,
@@ -896,69 +937,98 @@ const getStudentListWithStatus = async (courseId: string, searchTerm: string = '
     });
 
     return {
-        instructorInfo: { teacher: course.teacherId || null, assistant: course.assistantId || null },
+        instructorInfo: { teacher: course.teacherId || null, assistant: course.assistantId || null, assistants: course.assistantIds || [] },
         studentList
     };
 };
 
 
 const getOverallCourseAcademicStats = async (courseId: string) => {
-  const course = await CourseModel.findById(courseId);
-  const courseClasses = await ClassModel.find({ course: courseId }).select('_id');
-  const classIds = courseClasses.map(c => c._id);
-  const totalStudents = course?.students.length || 0;
-  
+  const course = await CourseModel.findById(courseId).select('students');
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
+
+  const now = new Date();
+  const studentIds = course.students;
+  const totalStudents = studentIds.length;
+  const classIds = await getHeldClassIds(courseId, now);
+
+  // Only currently enrolled students and classes that have already been held count.
   const totalPotential = classIds.length * totalStudents;
-  const presentCount = await AttendanceModel.countDocuments({ class: { $in: classIds }, status: { $in: ['on time', 'late'] } });
+  const presentCount = await AttendanceModel.countDocuments({
+    class: { $in: classIds },
+    student: { $in: studentIds },
+    status: { $in: ['on time', 'late'] },
+  });
 
   const allTasks = await TaskModel.find({ course: courseId });
-  const allSubmissions = await SubmissionModel.find({ course: courseId });
+  const taskIds = allTasks.map((t) => t._id);
+  const allSubmissions = await SubmissionModel.find({
+    course: courseId,
+    task: { $in: taskIds },
+    student: { $in: studentIds },
+  });
   const potentialSubmissions = allTasks.length * totalStudents;
 
   const markedSubmissions = allSubmissions.filter(s => s.isMarked);
-  const totalMarks = markedSubmissions.reduce((acc, curr) => acc + (curr.marks || 0), 0);
+  const totalPercentage = markedSubmissions.reduce((acc, curr) => acc + submissionPercentage(curr), 0);
+
+  // Overdue = a task whose deadline has passed and that an enrolled student did not submit.
+  const submitted = new Set(allSubmissions.map((s) => `${s.task.toString()}:${s.student.toString()}`));
+  let overdueCount = 0;
+  for (const task of allTasks) {
+    const end = parseTaskDateTime(task.endDate, task.endTime);
+    if (!end || now <= end) continue;
+    for (const studentId of studentIds) {
+      if (!submitted.has(`${task._id.toString()}:${studentId.toString()}`)) overdueCount++;
+    }
+  }
 
   return {
     totalEnrolled: totalStudents,
     attendanceRate: totalPotential > 0 ? parseFloat(((presentCount / totalPotential) * 100).toFixed(2)) : 0,
     homeworkRate: potentialSubmissions > 0 ? parseFloat(((allSubmissions.length / potentialSubmissions) * 100).toFixed(2)) : 0,
-    avgGrade: markedSubmissions.length > 0 ? parseFloat((totalMarks / markedSubmissions.length).toFixed(2)) : 0,
-    overdueRate: 0 // logic simplified to match existing response
+    avgGrade: markedSubmissions.length > 0 ? parseFloat((totalPercentage / markedSubmissions.length).toFixed(2)) : 0,
+    overdueRate: potentialSubmissions > 0 ? parseFloat(((overdueCount / potentialSubmissions) * 100).toFixed(2)) : 0,
   };
 };
 
 
-const getDetailedTabularReport = async (courseId: string, searchTerm: string = '') => {
+const getDetailedTabularReport = async (courseId: string, searchTerm: unknown = '') => {
+  const pattern = searchRegex(searchTerm);
   const course = await CourseModel.findById(courseId).populate({
     path: 'students',
-    match: searchTerm ? { fullName: { $regex: searchTerm, $options: 'i' } } : {},
+    match: pattern ? { fullName: pattern } : {},
     select: 'fullName'
   });
-  if (!course) throw new Error("Course not found");
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
 
-  const classes = await ClassModel.find({ course: courseId }).select('_id');
-  const classIds = classes.map(c => c._id);
+  const classIds = await getHeldClassIds(courseId);
   const totalClasses = classIds.length;
-  
+
   const allTasks = await TaskModel.find({ course: courseId });
-  const homeworkTasks = allTasks.filter(t => t.type === 'homework');
-  const examTasks = allTasks.filter(t => t.type === 'exam');
+  const homeworkTaskIds = new Set(allTasks.filter(t => t.type === 'homework').map(t => t._id.toString()));
+  const examTaskIds = new Set(allTasks.filter(t => t.type === 'exam').map(t => t._id.toString()));
 
   const allAttendance = await AttendanceModel.find({ class: { $in: classIds } });
   const allSubmissions = await SubmissionModel.find({ course: courseId });
 
-  return (course.students as any[]).map((student) => {
+  return (course.students as any[]).filter((s) => s !== null).map((student) => {
     const sId = student._id.toString();
     const attCount = allAttendance.filter(a => a.student.toString() === sId && (a.status === 'on time' || a.status === 'late')).length;
-    const studentHwCount = allSubmissions.filter(s => s.student.toString() === sId && homeworkTasks.some(h => h._id.toString() === s.task.toString())).length;
-    const examMarks = allSubmissions.filter(s => s.student.toString() === sId && s.isMarked && examTasks.some(e => e._id.toString() === s.task.toString()));
-    const avgExam = examMarks.length > 0 ? Math.round(examMarks.reduce((a, b) => a + (b.marks || 0), 0) / examMarks.length) : 0;
+    const studentSubs = allSubmissions.filter(s => s.student.toString() === sId);
+    const studentHwCount = new Set(
+      studentSubs.filter(s => homeworkTaskIds.has(s.task.toString())).map(s => s.task.toString())
+    ).size;
+    const examMarks = studentSubs.filter(s => s.isMarked && examTaskIds.has(s.task.toString()));
+    const avgExam = examMarks.length > 0
+      ? Math.round(examMarks.reduce((a, b) => a + submissionPercentage(b), 0) / examMarks.length)
+      : 0;
 
     return {
       studentName: student.fullName,
       attendance: `${String(attCount).padStart(2, '0')}/${String(totalClasses).padStart(2, '0')} (${totalClasses > 0 ? Math.round((attCount/totalClasses)*100) : 0}%)`,
-      hwCompleted: `${String(studentHwCount).padStart(2, '0')}/${String(homeworkTasks.length).padStart(2, '0')}`,
-      hwPending: String(Math.max(0, homeworkTasks.length - studentHwCount)).padStart(2, '0'),
+      hwCompleted: `${String(studentHwCount).padStart(2, '0')}/${String(homeworkTaskIds.size).padStart(2, '0')}`,
+      hwPending: String(Math.max(0, homeworkTaskIds.size - studentHwCount)).padStart(2, '0'),
       examGrade: `${avgExam}%`
     };
   });
@@ -966,25 +1036,28 @@ const getDetailedTabularReport = async (courseId: string, searchTerm: string = '
 
 
 const getDetailedStudentProgress = async (courseId: string, studentId: string) => {
-    const student = await UserModel.findById(studentId)
+    const student = await UserModel.findOne({ _id: studentId, role: 'student' })
         .populate({ path: 'parentIds', select: 'fullName image contact email' })
         .select('fullName image contact role parentIds').lean();
 
-    if (!student) throw new Error("Student not found");
+    if (!student) throw new AppError(httpStatus.NOT_FOUND, "Student not found");
 
     const course = await CourseModel.findById(courseId)
         .populate({ path: 'teacherId', select: 'fullName image contact' })
-        .populate({ path: 'assistantId', select: 'fullName image contact' }).lean();
+        .populate({ path: 'assistantId', select: 'fullName image contact' })
+        .populate({ path: 'assistantIds', select: 'fullName image contact' }).lean();
+
+    if (!course) throw new AppError(httpStatus.NOT_FOUND, "Course not found");
 
     const progressStats = await syncAndGetStudentProgress(courseId, studentId);
-    
+
     // Missing Task Message Call
     const alertMessage = await getMissingTasksMessage(courseId, studentId, student.fullName || 'Student');
 
     return {
         studentInfo: student,
         parentInfo: student.parentIds || null,
-        instructors: { teacher: course?.teacherId || null, assistant: course?.assistantId || null },
+        instructors: { teacher: course.teacherId || null, assistant: course.assistantId || null, assistants: course.assistantIds || [] },
         academicStats: progressStats,
         alertMessage: alertMessage
     };
@@ -992,6 +1065,7 @@ const getDetailedStudentProgress = async (courseId: string, studentId: string) =
 
 
 const getStudentDetailedAttendanceFromDB = async (courseId: string, studentId: string) => {
+  const now = new Date();
   const classes = await ClassModel.find({ course: courseId }).sort({ date: 1 });
   const attendances = await AttendanceModel.find({ course: courseId, student: studentId });
 
@@ -1004,10 +1078,20 @@ const getStudentDetailedAttendanceFromDB = async (courseId: string, studentId: s
     };
   });
 
-  const totalClasses = classes.length;
-  const onTime = attendances.filter(a => a.status === 'on time').length;
-  const late = attendances.filter(a => a.status === 'late').length;
-  const absent = attendances.filter(a => a.status === 'absent').length;
+  // Percentages are out of the classes already held, counting only this course's classes.
+  const heldClassIds = new Set(
+    classes
+      .filter((cls) => {
+        const start = classStartsAt(cls);
+        return start !== null && start <= now;
+      })
+      .map((cls) => cls._id.toString())
+  );
+  const heldRecords = attendances.filter((a) => a.class && heldClassIds.has(a.class.toString()));
+  const totalClasses = heldClassIds.size;
+  const onTime = heldRecords.filter(a => a.status === 'on time').length;
+  const late = heldRecords.filter(a => a.status === 'late').length;
+  const absent = heldRecords.filter(a => a.status === 'absent').length;
 
   const getPercent = (val: number) => totalClasses > 0 ? Math.round((val / totalClasses) * 100) : 0;
 
@@ -1034,14 +1118,14 @@ const getStudentMarksHistoryFromDB = async (courseId: string, studentId: string)
   const submissions = await SubmissionModel.find({ course: courseId, student: studentId }).lean();
 
   // 3. Merge data to create the UI format
+  const now = new Date();
   const marksHistory = allTasks.map(task => {
     const submission = submissions.find(s => s.task.toString() === task._id.toString());
-    const now = new Date();
-    const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+    const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 
     let uiStatus = "Not Submitted";
     if (submission) {
-      uiStatus = submission.submissionStatus === 'in time' ? "Submitted on time" : "Late submitted";
+      uiStatus = SUBMISSION_LABELS[submission.submissionStatus as string] ?? "Late submitted";
     } else if (now > endDateTime) {
       uiStatus = "Missing";
     }
@@ -1068,10 +1152,11 @@ const getStudentMarksHistoryFromDB = async (courseId: string, studentId: string)
 };
 
 const getChildEnrolledCoursesFromDB = async (parentId: string, childId: string) => {
-  const child = await UserModel.findOne({ _id: childId, parentIds: { $in: [parentId] } });
+  const child = await UserModel.findOne({ _id: childId, role: 'student', parentIds: { $in: [parentId] } })
+    .select(SAFE_USER_SELECT);
   if (!child) throw new AppError(httpStatus.FORBIDDEN, "Unauthorized");
 
-  const courses = await CourseModel.find({ students: childId }).populate({ path: 'teacherId', select: 'fullName image' }).populate({ path: 'assistantId', select: 'fullName image' }).lean();
+  const courses = await CourseModel.find({ students: childId }).populate({ path: 'teacherId', select: 'fullName image' }).populate({ path: 'assistantId', select: 'fullName image' }).populate({ path: 'assistantIds', select: 'fullName image' }).lean();
   return { childInfo: child, enrolledCourses: courses };
 };
 

@@ -1,5 +1,7 @@
 import express, { NextFunction, Request, Response } from 'express';
+import parseBody from '../../middleware/parseBody';
 import auth from '../../middleware/auth';
+import { courseAccess, CourseResolvers } from '../../middleware/courseAccess';
 import { upload } from '../../middleware/multer';
 import validateRequest from '../../middleware/validateRequest';
 import { SubmissionValidations } from './submission.validation';
@@ -7,10 +9,6 @@ import { SubmissionControllers } from './submission.controller';
 
 const router = express.Router();
 
-const parseBody = (req: Request, res: Response, next: NextFunction) => {
-  if (req.body.body) req.body = JSON.parse(req.body.body);
-  next();
-};
 
 router.patch(
   '/task',
@@ -18,7 +16,7 @@ router.patch(
   upload.single('answerPdf'),
   parseBody,
   validateRequest(SubmissionValidations.createSubmissionSchema),
-  SubmissionControllers.submitTask
+  courseAccess(CourseResolvers.taskBody('task')), SubmissionControllers.submitTask
 );
 
 router.patch(
@@ -27,7 +25,7 @@ router.patch(
   upload.single('answerPdf'),
   parseBody,
   validateRequest(SubmissionValidations.updateSubmissionSchema),
-  SubmissionControllers.resubmitTask
+  courseAccess(CourseResolvers.submissionParam('id')), SubmissionControllers.resubmitTask
 );
 
 
@@ -37,7 +35,7 @@ router.patch(
   upload.single('correctAnswerPdf'),
   parseBody,
   validateRequest(SubmissionValidations.markSubmissionSchema),
-  SubmissionControllers.markSubmission
+  courseAccess(CourseResolvers.submissionParam('id')), SubmissionControllers.markSubmission
 );
 
 router.post(
@@ -46,28 +44,28 @@ router.post(
   upload.single('correctAnswerPdf'),
   parseBody,
   validateRequest(SubmissionValidations.offlineMarkSubmissionSchema),
-  SubmissionControllers.markOfflineSubmission
+  courseAccess(CourseResolvers.offlineSubmissionBody()), SubmissionControllers.markOfflineSubmission
 );
 
 
 router.get(
   '/task/:taskId',
   auth('teacher', 'assistant'),
-  SubmissionControllers.getSubmissionsByTask
+  courseAccess(CourseResolvers.taskParam('taskId')), SubmissionControllers.getSubmissionsByTask
 );
 
 // all submission (History)
 router.get(
   '/my-submissions/:courseId',
   auth('student'),
-  SubmissionControllers.getMySubmissions
+  courseAccess(CourseResolvers.param('courseId')), SubmissionControllers.getMySubmissions
 );
 
 // single submission for teacher and student
 router.get(
   '/:submissionId',
   auth('teacher', 'assistant', 'student'),
-  SubmissionControllers.getSingleSubmission
+  courseAccess(CourseResolvers.submissionParam('submissionId')), SubmissionControllers.getSingleSubmission
 );
 
 

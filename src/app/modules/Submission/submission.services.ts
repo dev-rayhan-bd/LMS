@@ -5,17 +5,41 @@ import { ISubmission } from "./submission.interface";
 import { SubmissionModel } from "./submission.model";
 import { notifyParentOfStudent, sendPushNotification } from "../../utils/sendNotification";
 import QueryBuilder from "../../builder/QueryBuilder";
+import { SAFE_USER_SELECT } from "../User/user.model";
+import { parseTaskDateTime } from '../../utils/taskDateTime';
+import { CourseModel } from "../Course/course.model";
+import { DEFAULT_LIMIT, MAX_LIMIT } from "../../builder/QueryBuilder";
+
+// Same page / limit rules as QueryBuilder, for the early "nothing matches" answers.
+const emptyMeta = (query: Record<string, unknown>) => {
+  const page = Math.floor(Number(query?.page));
+  const limit = Math.floor(Number(query?.limit));
+  return {
+    page: Number.isFinite(page) && page >= 1 ? page : 1,
+    limit: Number.isFinite(limit) && limit >= 1 ? Math.min(limit, MAX_LIMIT) : DEFAULT_LIMIT,
+    total: 0,
+    totalPage: 0,
+  };
+};
 
 const submitTaskIntoDB = async (payload: Partial<ISubmission>) => {
   const task = await TaskModel.findById(payload.task);
   if (!task) throw new AppError(httpStatus.NOT_FOUND, "Task not found");
-  const isAlreadySubmitted = await SubmissionModel.findOne({ 
-    task: payload.task, 
-    student: payload.student 
+
+  // The submission always belongs to the task's course, whatever course the client sent.
+  payload.course = task.course;
+  const enrolled = await CourseModel.exists({ _id: task.course, students: payload.student });
+  if (!enrolled) {
+    throw new AppError(httpStatus.FORBIDDEN, "You are not enrolled in this course!");
+  }
+
+  const isAlreadySubmitted = await SubmissionModel.findOne({
+    task: payload.task,
+    student: payload.student
   });
 
   const now = new Date();
-  const endDateTime = new Date(`${task.endDate}T${task.endTime}`);
+  const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
   payload.submissionStatus = now > endDateTime ? 'late' : 'in time';
 
   if (isAlreadySubmitted) {
@@ -26,9 +50,13 @@ const submitTaskIntoDB = async (payload: Partial<ISubmission>) => {
       );
     }
 
+    // Same rule as resubmitting: without a new file nothing changes.
+    if (!payload.answerPdf) {
+      return isAlreadySubmitted;
+    }
     const result = await SubmissionModel.findByIdAndUpdate(
       isAlreadySubmitted._id,
-      { ...payload },
+      { answerPdf: payload.answerPdf, submissionStatus: payload.submissionStatus },
       { new: true, runValidators: true }
     );
     return result;
@@ -50,16 +78,23 @@ const resubmitTaskIntoDB = async (id: string, studentId: string, payload: Partia
     throw new AppError(httpStatus.BAD_REQUEST, "Cannot resubmit a marked submission");
   }
 
+  // Only the answer file can change; without a new file there is nothing to resubmit,
+  // so the submission (and its in-time / late status) is left as it is.
+  if (!payload.answerPdf) {
+    return submission;
+  }
+
+  const update: Partial<ISubmission> = { answerPdf: payload.answerPdf };
   const task = await TaskModel.findById(submission.task);
   if (task) {
     const now = new Date();
-    const endDateTime = new Date(`${task.endDate}T${task.endTime}`);
-    payload.submissionStatus = now > endDateTime ? 'late' : 'in time';
+    const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
+    update.submissionStatus = now > endDateTime ? 'late' : 'in time';
   }
 
   const result = await SubmissionModel.findByIdAndUpdate(
     id,
-    { ...payload },
+    update,
     { new: true, runValidators: true }
   );
   return result;
@@ -70,7 +105,7 @@ const resubmitTaskIntoDB = async (id: string, studentId: string, payload: Partia
 const getSingleSubmissionFromDB = async (submissionId: string) => {
   return await SubmissionModel.findById(submissionId).populate([
     { path: 'student', select: 'fullName image email contact' },
-    { path: 'task', select: 'title type details document endDate endTime' },
+    { path: 'task', select: 'title type details documents endDate endTime' },
     { path: 'course', select: 'className subjectName' }
   ]);
 };
@@ -85,6 +120,12 @@ const getMySubmissionsFromDB = async (
 
 
   const taskQueryObj: any = { course: courseId };
+  if (type !== undefined && typeof type !== 'string') {
+    throw new AppError(httpStatus.BAD_REQUEST, "Invalid type filter");
+  }
+  if (status !== undefined && typeof status !== 'string') {
+    throw new AppError(httpStatus.BAD_REQUEST, "Invalid status filter");
+  }
   if (type) taskQueryObj.type = type;
 
   let taskIds: any[] = [];
@@ -96,15 +137,12 @@ const getMySubmissionsFromDB = async (
     if (status) {
       tasks = tasks.filter((t: any) => t.status === status);
     }
-    
+
     taskIds = tasks.map(t => t._id);
 
 
     if (taskIds.length === 0) {
-      return { 
-        meta: { page: 1, limit: 10, total: 0, totalPage: 0 }, 
-        result: [] 
-      };
+      return { meta: emptyMeta(restQuery), result: [] };
     }
   }
 
@@ -131,7 +169,7 @@ const getMySubmissionsFromDB = async (
   submissionQuery.modelQuery.populate([
     { 
       path: 'task', 
-      select: 'title type startDate endDate status' 
+      select: 'title type startDate startTime endDate endTime' // status is computed from endDate + endTime
     },
     { 
       path: 'course', 
@@ -157,10 +195,15 @@ const markSubmissionInDB = async (id: string, payload: Partial<ISubmission>) => 
   const totalMarks = payload.totalMarks ?? 1;
   const percentage = parseFloat(((marks / totalMarks) * 100).toFixed(2));
 
+  // Only the marking fields can be set here.
+  const update: Partial<ISubmission> = { marks, totalMarks, percentage, isMarked: true };
+  if (payload.feedback !== undefined) update.feedback = payload.feedback;
+  if (payload.correctAnswerPdf) update.correctAnswerPdf = payload.correctAnswerPdf;
+
   const result = await SubmissionModel.findByIdAndUpdate(
     id,
-    { ...payload, percentage, isMarked: true },
-    { new: true }
+    update,
+    { new: true, runValidators: true }
   );
    if (result) {
     // Notify the specific student
@@ -186,14 +229,20 @@ const markOfflineSubmissionInDB = async (payload: Partial<ISubmission>) => {
   const task = await TaskModel.findById(payload.task);
   if (!task) throw new AppError(httpStatus.NOT_FOUND, "Task not found");
 
-  const isAlreadySubmitted = await SubmissionModel.findOne({ 
-    task: payload.task, 
-    student: payload.student 
+  // The student must be enrolled in the task's course; the record uses that course.
+  const enrolled = await CourseModel.exists({ _id: task.course, students: payload.student });
+  if (!enrolled) {
+    throw new AppError(httpStatus.BAD_REQUEST, "This student is not enrolled in the task's course.");
+  }
+
+  const isAlreadySubmitted = await SubmissionModel.findOne({
+    task: payload.task,
+    student: payload.student
   });
 
   if (isAlreadySubmitted) {
     throw new AppError(
-        httpStatus.BAD_REQUEST, 
+        httpStatus.BAD_REQUEST,
         "This student has already submitted this task."
     );
   }
@@ -203,15 +252,21 @@ const markOfflineSubmissionInDB = async (payload: Partial<ISubmission>) => {
   const totalMarks = payload.totalMarks ?? 1;
   const percentage = parseFloat(((marks / totalMarks) * 100).toFixed(2));
 
-  const submissionPayload = {
-    ...payload,
+  const submissionPayload: Partial<ISubmission> = {
+    task: task._id,
+    student: payload.student,
+    course: task.course,
+    marks,
+    totalMarks,
+    feedback: payload.feedback,
+    correctAnswerPdf: payload.correctAnswerPdf,
     submissionStatus: 'offline',
     isMarked: true,
     percentage,
   };
 
   const result = await SubmissionModel.create(submissionPayload);
-  await result.populate('student');
+  await result.populate({ path: 'student', select: SAFE_USER_SELECT });
 
   if (result) {
     await sendPushNotification(
@@ -240,15 +295,15 @@ const getSubmissionsByTaskFromDB = async (taskId: string, query: Record<string, 
   const targetTask = await TaskModel.findById(taskId);
 
   if (!targetTask) {
-    return { meta: { page: 1, limit: 10, total: 0, totalPage: 0 }, result: [] };
+    return { meta: emptyMeta(restQuery), result: [] };
   }
 
   if (type && targetTask.type !== type) {
-    return { meta: { page: 1, limit: 10, total: 0, totalPage: 0 }, result: [] };
+    return { meta: emptyMeta(restQuery), result: [] };
   }
 
   if (status && (targetTask as any).status !== status) {
-    return { meta: { page: 1, limit: 10, total: 0, totalPage: 0 }, result: [] };
+    return { meta: emptyMeta(restQuery), result: [] };
   }
 
   const submissionQuery = new QueryBuilder(

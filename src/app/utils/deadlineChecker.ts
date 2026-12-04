@@ -4,6 +4,7 @@ import { SubmissionModel } from '../modules/Submission/submission.model';
 import { CourseModel } from '../modules/Course/course.model';
 import { UserModel } from '../modules/User/user.model';
 import { sendPushNotification } from './sendNotification';
+import { parseTaskDateTime } from './taskDateTime';
 
 type TNotificationType = 'task' | 'class' | 'announcement' | 'result' | 'general';
 
@@ -12,24 +13,40 @@ type TNotificationType = 'task' | 'class' | 'announcement' | 'result' | 'general
  * checks which students haven't submitted,
  * and notifies teacher / assistant / parents.
  */
+let isRunning = false;
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
 const checkOverdueTasks = async () => {
+  // A slow run must not overlap the next one (that could notify twice).
+  if (isRunning) return;
+  isRunning = true;
   try {
     const now = new Date();
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 
-    // Get all tasks that haven't been notified yet
-    const tasks = await TaskModel.find({ deadlineNotified: { $ne: true } });
+    // Not notified yet and due today or earlier (YYYY-MM-DD strings compare correctly).
+    const tasks = await TaskModel.find({ deadlineNotified: { $ne: true }, endDate: { $lte: today } });
 
     for (const task of tasks) {
+     try {
       // Build deadline Date from task's string fields (YYYY-MM-DD + HH:mm)
-      const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+      const endDateTime = parseTaskDateTime(task.endDate, task.endTime);
 
-      // Skip tasks whose deadline hasn't passed yet
-      if (now <= endDateTime) continue;
+      // Skip tasks with an unparseable deadline, and tasks whose deadline hasn't passed yet
+      if (!endDateTime || now <= endDateTime) continue;
+
+      // Claim the task atomically, so only one run (or server instance) sends its alerts.
+      const claimed = await TaskModel.findOneAndUpdate(
+        { _id: task._id, deadlineNotified: { $ne: true } },
+        { $set: { deadlineNotified: true } }
+      );
+      if (!claimed) continue;
 
       // Resolve the course (need teacherId, assistantId, students)
       const course = await CourseModel.findById(task.course)
-        .select('teacherId assistantId students className subjectName');
-      if (!course) continue;
+        .select('teacherId assistantId assistantIds students className subjectName');
+      if (!course) continue; // course deleted: nothing to notify (task stays claimed)
 
       // Find students who already submitted for this task
       const submissions = await SubmissionModel.find({ task: task._id }).select('student');
@@ -42,10 +59,7 @@ const checkOverdueTasks = async () => {
       );
 
       // Nothing to notify if everyone submitted
-      if (missingStudents.length === 0) {
-        await TaskModel.findByIdAndUpdate(task._id, { deadlineNotified: true });
-        continue;
-      }
+      if (missingStudents.length === 0) continue;
 
       const taskTypeLabel = task.type === 'exam' ? 'Exam' : 'Homework';
       const title = `⚠️ ${taskTypeLabel} Deadline Passed`;
@@ -66,9 +80,18 @@ const checkOverdueTasks = async () => {
       // ──────────────────────────────────────────────
       // 2) Notify Assistant
       // ──────────────────────────────────────────────
-      if (course.assistantId) {
+      // Every assigned assistant is notified once (falls back to the legacy field).
+      const assistantIdsToNotify = new Set<string>(
+        (course.assistantIds && course.assistantIds.length > 0
+          ? course.assistantIds
+          : course.assistantId
+            ? [course.assistantId]
+            : []
+        ).map((id) => id.toString())
+      );
+      for (const assistantId of assistantIdsToNotify) {
         await sendPushNotification(
-          course.assistantId.toString(),
+          assistantId,
           title,
           message,
           'general' as TNotificationType
@@ -100,11 +123,15 @@ const checkOverdueTasks = async () => {
         `⏰ [DeadlineChecker] Notified about "${task.title}" — ${missingStudents.length} missing submission(s)`
       );
 
-      // Mark the task as notified so we don't spam notifications
-      await TaskModel.findByIdAndUpdate(task._id, { deadlineNotified: true });
+     } catch (error) {
+      // One bad task must not stop the others.
+      console.error(`❌ [DeadlineChecker] Task ${task._id} failed:`, error);
+     }
     }
   } catch (error) {
     console.error('❌ [DeadlineChecker] Error:', error);
+  } finally {
+    isRunning = false;
   }
 };
 

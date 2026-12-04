@@ -1,3 +1,4 @@
+import './app/config/timezone';
 import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -37,7 +38,14 @@ app.use(
 
 
 // Now apply JSON parser for all other routes
-app.use(express.json());
+app.use(
+  express.json({
+    // Keep the exact bytes: the Zoom webhook signature is computed over the raw body.
+    verify: (req, _res, buf) => {
+      (req as Request).rawBody = buf;
+    },
+  })
+);
 app.use(cookieParser());
 
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));

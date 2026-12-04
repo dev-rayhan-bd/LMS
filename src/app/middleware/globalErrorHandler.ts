@@ -9,10 +9,10 @@ import handleValidationError from '../errors/handleValidateError';
 import handleCastError from '../errors/handleCastError';
 import handleDuplicateError from '../errors/handleDuplicateError';
 import AppError from '../errors/AppError';
+import { MulterError } from 'multer';
 
 
 
-console.log("node env---->",config.NODE_ENV);
 
 const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): void => {
   // console.log(err.statusCode);
@@ -55,7 +55,16 @@ const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): void => {
         message: err?.message,
       },
     ];
+  } else if (err instanceof MulterError) {
+    statusCode = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large' : err.message;
+    errorSources = [{ path: err.field ?? '', message }];
   } else if (err instanceof Error) {
+    // Errors that carry their own client-error status (malformed JSON body, payload too large,
+    // multer fileFilter, ...) keep it instead of becoming a 500.
+    const ownStatus = Number((err as any).status ?? (err as any).statusCode);
+    if (ownStatus >= 400 && ownStatus < 500) statusCode = ownStatus;
+    else if (err.message === 'Only images and PDFs are allowed!') statusCode = 400;
     message = err.message;
     errorSources = [
       {
@@ -68,11 +77,12 @@ const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): void => {
   console.error(`❌ [${statusCode}] ${req.method} ${req.originalUrl} — ${message}`);
 
   //ultimate return
+  // The raw `err` object is never sent: it can contain secrets (e.g. an axios error carries the
+  // request's Authorization header) and internal details. The stack is sent in development only.
   res.status(statusCode).json({
     success: false,
     message,
     errorSources,
-    err,
     stack: config.NODE_ENV === 'development' ? err?.stack : null,
   });
 };

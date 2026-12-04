@@ -1,56 +1,67 @@
 import crypto from "crypto";
 import { Request, Response } from "express";
 import httpStatus from "http-status";
-import config from "../../config";
+import { isObjectIdOrHexString } from "mongoose";
 import catchAsync from "../../utils/catchAsync";
+import AppError from "../../errors/AppError";
 import { AttendanceModel } from "../Attendence/attendence.model";
 import { ClassModel } from "../Class/class.model";
+import { CourseModel } from "../Course/course.model";
 import { UserModel } from "../User/user.model";
 import { ZoomServices } from "./zoom.services";
+import { parseTaskDateTime } from "../../utils/taskDateTime";
+
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Zoom signs every webhook: x-zm-signature = "v0=" + HMAC_SHA256(secret, "v0:{timestamp}:{raw body}").
+const SIGNATURE_MAX_AGE_SECONDS = 5 * 60;
+
+const isValidZoomSignature = (req: Request, secret: string): boolean => {
+  const signature = req.header("x-zm-signature");
+  const timestamp = req.header("x-zm-request-timestamp");
+  if (!signature || !timestamp || !req.rawBody) return false;
+
+  // Reject replays of old requests.
+  const ageSeconds = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(ageSeconds) || ageSeconds > SIGNATURE_MAX_AGE_SECONDS) return false;
+
+  const expected =
+    "v0=" +
+    crypto
+      .createHmac("sha256", secret)
+      .update(`v0:${timestamp}:${req.rawBody.toString("utf8")}`)
+      .digest("hex");
+
+  const a = Buffer.from(signature);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
 
 /**
  * zoom webhook handler (for attendance and status updates)
  */
-
 const handleZoomWebhook = catchAsync(async (req: Request, res: Response) => {
-  const { event, payload } = req.body;
+  const secretToken = process.env.ZOOM_WEBHOOK_SECRET;
+  if (!secretToken) {
+    return res.status(httpStatus.SERVICE_UNAVAILABLE).json({
+      message: "Zoom webhook secret missing",
+    });
+  }
 
-  console.log("Received Webhook Event:", event);
-  console.log("-----------------------------------------");
+  // Only requests really sent by Zoom are processed (this includes URL validation).
+  if (!isValidZoomSignature(req, secretToken)) {
+    return res.status(httpStatus.UNAUTHORIZED).json({ message: "Invalid Zoom signature" });
+  }
+
+  const { event, payload } = req.body ?? {};
   console.log("🚩 ZOOM_WEBHOOK_RECEIVED:", event);
-  console.log("🔍 FULL_PAYLOAD:", JSON.stringify(req.body, null, 2));
-  // if (event === 'endpoint.url_validation') {
-  //   const plainToken = payload.plainToken;
-  //   // const secretToken = config.zoom_webhook_secret;
-  //   const secretToken = process.env.ZOOM_WEBHOOK_SECRET;
 
-  //   if (!secretToken) {
-  //     return res.status(httpStatus.INTERNAL_SERVER_ERROR).send("Secret missing");
-  //   }
-
-  //   const hash = crypto
-  //     .createHmac('sha256', secretToken)
-  //     .update(plainToken)
-  //     .digest('hex');
-
-  //   return res.status(200).json({
-  //     plainToken: plainToken,
-  //     signature: hash,
-  //   });
-  // }
   if (event === "endpoint.url_validation") {
     const plainToken = payload?.plainToken;
-    const secretToken = process.env.ZOOM_WEBHOOK_SECRET;
 
-    if (!plainToken) {
+    if (!plainToken || typeof plainToken !== "string") {
       return res.status(httpStatus.BAD_REQUEST).json({
         message: "plainToken missing",
-      });
-    }
-
-    if (!secretToken) {
-      return res.status(httpStatus.INTERNAL_SERVER_ERROR).json({
-        message: "Zoom webhook secret missing",
       });
     }
 
@@ -66,24 +77,19 @@ const handleZoomWebhook = catchAsync(async (req: Request, res: Response) => {
   }
 
   if (!payload || !payload.object) {
-      console.log("⚠️ WEBHOOK_WARNING: No payload object found");
     return res.status(200).send("No action needed for this event structure.");
   }
 
   const meetingId = payload.object.id?.toString();
 
   if (event === "meeting.participant_joined" && meetingId) {
-    console.log("=========================================");
-    console.log("🟢 EVENT: A Participant JOINED the meeting!");
-    const participant = payload.object.participant;
-    console.log("👤 Participant Details:", participant);
-    
-    const studentEmail = participant.email || participant.user_email;
-    const studentName = participant.user_name;
+    const participant = payload.object.participant ?? {};
+
+    const rawEmail = participant.email || participant.user_email;
+    const studentEmail = typeof rawEmail === "string" && rawEmail.trim() ? rawEmail.trim().toLowerCase() : null;
+    const studentName =
+      typeof participant.user_name === "string" && participant.user_name.trim() ? participant.user_name.trim() : null;
     const joinTime = new Date(participant.join_time);
-    
-    console.log(`📧 Looking for student with email: ${studentEmail || 'undefined'} or name: ${studentName}`);
-    console.log(`🆔 Zoom Meeting ID: ${meetingId}`);
 
     let student = null;
     const targetClass = await ClassModel.findOne({ zoomMeetingId: meetingId });
@@ -91,88 +97,77 @@ const handleZoomWebhook = catchAsync(async (req: Request, res: Response) => {
     if (studentEmail) {
       student = await UserModel.findOne({ email: studentEmail, role: "student" });
     } else if (studentName) {
-      console.log("⚠️ Email not provided by Zoom. Falling back to Name matching...");
-      // Try exact match first
-      student = await UserModel.findOne({ fullName: studentName, role: "student" });
-      if (!student) {
-        // Try case-insensitive regex match
-        student = await UserModel.findOne({ 
-          fullName: { $regex: new RegExp(`^${studentName}$`, 'i') }, 
-          role: "student" 
-        });
-      }
+      // Zoom did not send an email: fall back to an exact (case-insensitive) name match.
+      const byName = await UserModel.find({
+        fullName: { $regex: `^${escapeRegex(studentName)}$`, $options: "i" },
+        role: "student",
+      }).limit(2);
+      // Two students with the same name cannot be told apart, so neither is marked.
+      student = byName.length === 1 ? byName[0] : null;
     }
 
-    if (!targetClass) console.log("❌ DB_ERROR: No class found matching this Zoom Meeting ID.");
-    if (!student) console.log(`❌ DB_ERROR: No student found with email ${studentEmail} or name ${studentName}.`);
+    if (!targetClass) console.log("❌ ZOOM: no class found for this meeting ID.");
+    if (!student) console.log("❌ ZOOM: participant could not be matched to a single student.");
 
-    if (targetClass && student) {
-        console.log("✅ SUCCESS: Found Class and Student in DB. Proceeding to mark attendance...");
+    if (targetClass && student && !Number.isNaN(joinTime.getTime())) {
+      // Only students enrolled in the class's course get attendance.
+      const enrolled = await CourseModel.exists({ _id: targetClass.course, students: student._id });
+
+      if (enrolled) {
         const classDateStr = targetClass.date.toISOString().split("T")[0];
-        const scheduledStartTime = new Date(`${classDateStr} ${targetClass.time}`);
-        const bufferThreshold = new Date(scheduledStartTime.getTime() + 15 * 60000);
+        const scheduledStartTime = parseTaskDateTime(classDateStr, targetClass.time);
+        const bufferThreshold = scheduledStartTime
+          ? new Date(scheduledStartTime.getTime() + 15 * 60000)
+          : null;
 
-        let attendanceStatus: "on time" | "late" = "on time";
-        if (joinTime > bufferThreshold) {
-          attendanceStatus = "late";
-        }
-        
-        console.log(`🕒 Scheduled Time: ${scheduledStartTime.toLocaleTimeString()}, Join Time: ${joinTime.toLocaleTimeString()}`);
-        console.log(`📌 Marking Attendance Status as: ${attendanceStatus.toUpperCase()}`);
+        const attendanceStatus: "on time" | "late" =
+          bufferThreshold && joinTime > bufferThreshold ? "late" : "on time";
 
-        await AttendanceModel.findOneAndUpdate(
+        // $setOnInsert: the first join creates the record; a later rejoin, or a status a
+        // teacher already set by hand, is never overwritten.
+        await AttendanceModel.updateOne(
           { class: targetClass._id, student: student._id },
           {
-            class: targetClass._id,
-            course: targetClass.course,
-            student: student._id,
-            status: attendanceStatus,
-            date: classDateStr,
-            time: joinTime.toLocaleTimeString("en-US", {
-              hour: "2-digit",
-              minute: "2-digit",
-              hour12: true,
-            }),
-            markedBy: targetClass.createdBy,
+            $setOnInsert: {
+              class: targetClass._id,
+              course: targetClass.course,
+              student: student._id,
+              status: attendanceStatus,
+              date: classDateStr,
+              time: joinTime.toLocaleTimeString("en-US", {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true,
+              }),
+              markedBy: targetClass.createdBy,
+            },
           },
-          { upsert: true, new: true },
+          { upsert: true },
         );
-        console.log("🎉 Attendance successfully saved to database!");
+      } else {
+        console.log("❌ ZOOM: participant is not enrolled in this class's course.");
       }
-    console.log("=========================================");
-  }
-
-  if (event === "meeting.participant_left" && meetingId) {
-    console.log("=========================================");
-    console.log("🔴 EVENT: A Participant LEFT the meeting!");
-    const participant = payload.object.participant;
-    console.log(`👤 Name: ${participant.user_name || "Unknown"}`);
-    console.log(`📧 Email: ${participant.email || participant.user_email || "Unknown"}`);
-    console.log(`🕒 Leave Time: ${new Date(participant.leave_time).toLocaleTimeString()}`);
-    console.log("=========================================");
+    }
   }
 
   if (meetingId) {
     if (event === "meeting.started") {
-      console.log(`🚀 Meeting STARTED (ID: ${meetingId})`);
       await ClassModel.findOneAndUpdate(
         { zoomMeetingId: meetingId },
         { zoomStatus: "started" },
       );
     }
     if (event === "meeting.ended") {
-      console.log(`🛑 Meeting ENDED (ID: ${meetingId})`);
       await ClassModel.findOneAndUpdate(
         { zoomMeetingId: meetingId },
         { zoomStatus: "ended" },
       );
     }
     if (event === "recording.completed") {
-      console.log(`🎥 Recording COMPLETED (ID: ${meetingId})`);
       const playUrl = payload.object.share_url;
       await ClassModel.findOneAndUpdate(
         { zoomMeetingId: meetingId },
-        { recordingLink: playUrl, zoomStatus: "recorded" },
+        { recordingLink: typeof playUrl === "string" ? playUrl : null, zoomStatus: "recorded" },
       );
     }
   }
@@ -186,13 +181,25 @@ const handleZoomWebhook = catchAsync(async (req: Request, res: Response) => {
 const zoomCallback = catchAsync(async (req: Request, res: Response) => {
   const { code, state } = req.query; // state = teacher userId
 
-  if (!code || !state) {
+  if (typeof code !== "string" || typeof state !== "string" || !code || !state) {
     return res
       .status(400)
       .send("Invalid callback: missing code or teacher ID.");
   }
 
-  await ZoomServices.exchangeCodeForToken(state as string, code as string);
+  // Only a real teacher / assistant account can be linked to Zoom.
+  const user = isObjectIdOrHexString(state)
+    ? await UserModel.findOne({ _id: state, role: { $in: ["teacher", "assistant"] } }).select("_id")
+    : null;
+  if (!user) {
+    return res.status(400).send("Invalid callback: unknown teacher.");
+  }
+
+  try {
+    await ZoomServices.exchangeCodeForToken(state, code);
+  } catch {
+    throw new AppError(httpStatus.BAD_GATEWAY, "Could not connect your Zoom account. Please try again.");
+  }
 
   res.send(`
     <html>
@@ -204,9 +211,9 @@ const zoomCallback = catchAsync(async (req: Request, res: Response) => {
           p { color: #4CAF50; font-size: 18px; }
         </style>
         <script>
-       
+
           setTimeout(function() {
-            window.location.href = "educology://zoom-success"; 
+            window.location.href = "educology://zoom-success";
           }, 2000);
         </script>
       </head>

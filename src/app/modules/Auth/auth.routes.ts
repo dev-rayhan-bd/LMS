@@ -1,4 +1,4 @@
-import express, { NextFunction, Request, Response } from 'express';
+import express from 'express';
 
 
 import { AuthControllers } from './auth.controller';
@@ -10,25 +10,19 @@ import { AuthValidation } from './authValidation';
 import validateRequest from '../../middleware/validateRequest';
 import auth from '../../middleware/auth';
 import { upload } from '../../middleware/multer';
+import parseBody from '../../middleware/parseBody';
 
 const router = express.Router();
 
 router.post(
   '/register',
- upload.single('image'),
-  (req: Request, res: Response, next: NextFunction) => {
-    // console.log("req data--->",req.body.body);
-    if (req.body) {
-      req.body = JSON.parse(req.body.body);
-    }
-    next();
-  },
-
-
+  upload.single('image'),
+  parseBody,
   AuthControllers.registerUser,
 );
 router.post(
   '/resendOtp',
+  validateRequest(AuthValidation.forgotPasswordSchema),
   AuthControllers.resendOtp,
 );
 router.post('/login',
@@ -40,9 +34,8 @@ router.post('/admin/login',
     AuthControllers.AdminLogin
 );
 router.post('/changePassword',
-  
-    validateRequest(AuthValidation.changePasswordValidationSchema),
     auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student,USER_ROLE.parent,USER_ROLE.assistant),
+    validateRequest(AuthValidation.changePasswordValidationSchema),
     AuthControllers.changePassword
 )
 router.post(

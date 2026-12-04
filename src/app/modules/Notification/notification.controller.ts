@@ -4,6 +4,17 @@ import sendResponse from '../../utils/sendResponse';
 import httpStatus from 'http-status';
 import { NotificationModel } from './notification.model';
 import AppError from '../../errors/AppError';
+import { DEFAULT_LIMIT, MAX_LIMIT } from '../../builder/QueryBuilder';
+
+// Same page / limit rules as every other list (a negative page or a huge limit is clamped).
+const readPaging = (query: Record<string, unknown>) => {
+  const page = Math.floor(Number(query?.page));
+  const limit = Math.floor(Number(query?.limit));
+  return {
+    page: Number.isFinite(page) && page >= 1 ? page : 1,
+    limit: Number.isFinite(limit) && limit >= 1 ? Math.min(limit, MAX_LIMIT) : DEFAULT_LIMIT,
+  };
+};
 
 
 
@@ -11,8 +22,7 @@ const getMyNotifications = catchAsync(async (req: Request, res: Response) => {
   const userId = req.user.userId;
   
 
-  const page = Number(req.query.page) || 1;
-  const limit = Number(req.query.limit) || 10;
+  const { page, limit } = readPaging(req.query);
   const skip = (page - 1) * limit;
 
 
@@ -81,8 +91,7 @@ const markSingleAsRead = catchAsync(async (req: Request, res: Response) => {
 
 
 const getAdminNotifications = catchAsync(async (req: Request, res: Response) => {
-  const page = Number(req.query.page) || 1;
-  const limit = Number(req.query.limit) || 10;
+  const { page, limit } = readPaging(req.query);
   const skip = (page - 1) * limit;
 
 

@@ -6,6 +6,31 @@ import { IUserMethods, TUser, User } from "./user.interface";
 import { UserStatus } from "../Auth/auth.constant";
 import config from "../../config";
 
+// Fields that must never appear in an API response.
+export const SENSITIVE_USER_FIELDS = [
+  "password",
+  "verification",
+  "fcmToken",
+  "zoomAccessToken",
+  "zoomRefreshToken",
+  "zoomTokenExpiresAt",
+  "passwordResetAllowedUntil",
+] as const;
+
+// Space-separated exclusion for .select() / populate select on lean queries.
+/** Emails are stored lower-case; anything that is not a string never matches a user. */
+export const normalizeEmail = (email: unknown): string =>
+  typeof email === 'string' ? email.trim().toLowerCase() : '';
+
+export const SAFE_USER_SELECT = SENSITIVE_USER_FIELDS.map((f) => `-${f}`).join(" ");
+
+export const removeSensitiveUserFields = <T extends Record<string, unknown>>(user: T): T => {
+  if (user && typeof user === "object") {
+    for (const field of SENSITIVE_USER_FIELDS) delete (user as Record<string, unknown>)[field];
+  }
+  return user;
+};
+
 const userSchema = new Schema<TUser, User, IUserMethods>(
   {
     firstName: { type: String, required: true },
@@ -14,7 +39,8 @@ const userSchema = new Schema<TUser, User, IUserMethods>(
     image: { type: String },
     gender: { type: String },
     about: { type: String },
-    email: { type: String, required: true, unique: true },
+    // Always stored lower-case/trimmed so login, OTP and reset lookups (which lower-case) match.
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     contact: { type: String },
  
     dob: { type: Date },
@@ -27,6 +53,11 @@ const userSchema = new Schema<TUser, User, IUserMethods>(
       expireDate: {
         type: Date,
         default: null,
+      },
+      // Wrong guesses for the current OTP; the OTP is discarded after too many.
+      attempts: {
+        type: Number,
+        default: 0,
       },
     },
 
@@ -54,6 +85,8 @@ const userSchema = new Schema<TUser, User, IUserMethods>(
     isOtpVerified: { type: Boolean, default: false },
     
     passwordChangedAt: { type: Date },
+    // Set when a forgot-password OTP is verified; /resetPass is only allowed until then (single use).
+    passwordResetAllowedUntil: { type: Date, default: null },
     zoomAccessToken: { type: String, default: null },
 zoomRefreshToken: { type: String, default: null },
 zoomTokenExpiresAt: { type: Date, default: null },
@@ -62,6 +95,11 @@ isZoomConnected: { type: Boolean, default: false }
   },
   {
     timestamps: true,
+    // Never send secrets to any client. Applies to every hydrated user document that is
+    // serialised in a response (direct results and populated references).
+    toJSON: {
+      transform: (_doc, ret: Record<string, unknown>) => removeSensitiveUserFields(ret),
+    },
   }
 );
 
@@ -93,7 +131,7 @@ userSchema.post("save", function (doc, next) {
 });
 
 userSchema.statics.isUserExistsByEmail = async function (email: string) {
-  return await UserModel.findOne({ email }).select("+password");
+  return await UserModel.findOne({ email: normalizeEmail(email) }).select("+password");
 };
 
 userSchema.statics.isUserExistsById = async function (id: string) {
@@ -111,8 +149,11 @@ userSchema.statics.isJWTIssuedBeforePasswordChanged = function (
   passwordChangedTimestamp: Date,
   jwtIssuedTimestamp: number
 ) {
-  const passwordChangedTime =
-    new Date(passwordChangedTimestamp).getTime() / 1000;
+  // JWT `iat` is in whole seconds, so compare whole seconds; otherwise a token issued in the
+  // same second as the change (e.g. right after login) would be rejected.
+  const passwordChangedTime = Math.floor(
+    new Date(passwordChangedTimestamp).getTime() / 1000
+  );
   return passwordChangedTime > jwtIssuedTimestamp;
 };
 

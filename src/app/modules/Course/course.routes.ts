@@ -1,4 +1,5 @@
 import express, { NextFunction, Request, Response } from 'express';
+import parseBody from '../../middleware/parseBody';
 import auth from '../../middleware/auth';
 import { USER_ROLE } from '../Auth/auth.constant';
 import { upload } from '../../middleware/multer';
@@ -6,10 +7,6 @@ import { CourseControllers } from './course.controller';
 
 const router = express.Router();
 
-const parseBody = (req: Request, res: Response, next: NextFunction) => {
-  if (req.body.body) req.body = JSON.parse(req.body.body);
-  next();
-};
 
 // Admin Only - Actions
 router.post('/create', auth(USER_ROLE.superAdmin), upload.single('image'), parseBody, CourseControllers.createCourse);
@@ -19,6 +16,8 @@ router.patch('/update-info/:id', auth(USER_ROLE.superAdmin), upload.single('imag
 router.patch('/assign-teacher/:id', auth(USER_ROLE.superAdmin), CourseControllers.assignTeacher);
 
 router.patch('/assign-assistant/:id', auth(USER_ROLE.superAdmin), CourseControllers.assignAssistant);
+
+router.patch('/remove-assistant/:id', auth(USER_ROLE.superAdmin), CourseControllers.removeAssistant);
 
 router.patch('/add-student/:id', auth(USER_ROLE.superAdmin), CourseControllers.addStudent);
 

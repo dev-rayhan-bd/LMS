@@ -11,10 +11,18 @@ const sendMessage = async (req: Request, res: Response): Promise<void> => {
   try {
     const { subject, email, message } = req.body;
 
-    if (!subject || !email || !message) {
+    const isText = (v: unknown, max: number) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
+    if (!isText(subject, 200) || !isText(email, 254) || !isText(message, 5000)) {
       res.status(httpStatus.BAD_REQUEST).json({
         success: false,
         message: 'All fields are required.',
+      });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      res.status(httpStatus.BAD_REQUEST).json({
+        success: false,
+        message: 'Please provide a valid email address.',
       });
       return;
     }

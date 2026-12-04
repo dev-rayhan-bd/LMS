@@ -7,6 +7,8 @@ import { IClass } from "./class.interface";
 import { ClassModel } from "./class.model";
 import AppError from "../../errors/AppError";
 import  httpStatus  from "http-status";
+import { CourseModel } from "../Course/course.model";
+import { toClassDay } from "../../utils/taskDateTime";
 
 // const createClassIntoDB = async (payload: Partial<IClass>, userId: string) => {
 
@@ -55,8 +57,30 @@ import  httpStatus  from "http-status";
 
 
 const createClassIntoDB = async (payload: Partial<IClass>, userId: string) => {
+  // Check the course before creating anything (including a Zoom meeting).
+  const courseExists = await CourseModel.exists({ _id: payload.course });
+  if (!courseExists) {
+    throw new AppError(httpStatus.NOT_FOUND, "Course not found!");
+  }
 
-  if ((payload as any).isZoomMeeting) {
+  // Store the class day as midnight UTC of the calendar day meant in Egypt, so every
+  // reader (reports, Zoom attendance, notifications) gets the same "YYYY-MM-DD" back.
+  const classDay = toClassDay(payload.date);
+  if (!classDay) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Invalid date (use YYYY-MM-DD)");
+  }
+  payload.date = new Date(`${classDay}T00:00:00.000Z`) as any;
+
+  const isZoomMeeting = (payload as any).isZoomMeeting === true;
+  delete (payload as any).isZoomMeeting; // not a stored field
+
+  // Server-controlled fields are never taken from the request.
+  delete (payload as any).zoomMeetingId;
+  delete (payload as any).startUrl;
+  delete (payload as any).recordingLink;
+  delete (payload as any).zoomStatus;
+
+  if (isZoomMeeting) {
 
     const rawDate = payload.date as any; 
     const rawTime = (payload as any).time as string; 
@@ -65,11 +89,10 @@ const createClassIntoDB = async (payload: Partial<IClass>, userId: string) => {
       throw new AppError(httpStatus.BAD_REQUEST, "Date and Time are required for Zoom meeting");
     } 
 
-    const rawDateStr = rawDate instanceof Date ? rawDate.toISOString() : String(rawDate);
-    const datePart = rawDateStr.includes('T') ? rawDateStr.split('T')[0] : rawDateStr;
+    const datePart = classDay;
 
     // Robust time parsing
-    const timeMatch = rawTime.match(/(\d+):(\d+)\s*(AM|PM|am|pm)?/i);
+    const timeMatch = rawTime.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
     if (!timeMatch) {
       throw new AppError(httpStatus.BAD_REQUEST, "Invalid time format. Example: 10:30 AM");
     }
@@ -104,10 +127,13 @@ const createClassIntoDB = async (payload: Partial<IClass>, userId: string) => {
   const result = await ClassModel.create(payload);
 
   if (result) {
+    const dateLabel = result.date instanceof Date && !Number.isNaN(result.date.getTime())
+      ? result.date.toISOString().slice(0, 10)
+      : String(result.date);
     await sendNotificationToCourse(
       result.course.toString(),
       'New Class Scheduled! 📚',
-      `Class "${result.title}" is scheduled on ${result.date} at ${result.time}.`,
+      `Class "${result.title}" is scheduled on ${dateLabel} at ${result.time}.`,
       'class'
     );
     await notifyParentsOfCourseStudents(
@@ -143,19 +169,26 @@ const getClassesByCourse = async (
     .fields();
 
 
-  if (role === 'student') {
-    classQuery.modelQuery.select('-startUrl');
+  // The Zoom start (host) link is for course staff only. QueryBuilder never lets a client
+  // select it, so only an exclusion projection (or none) still needs it removed.
+  if (role === 'student' || role === 'parent') {
+    const projection = (classQuery.modelQuery.projection() ?? {}) as Record<string, unknown>;
+    const isInclusion = Object.values(projection).some((v) => v === 1 || v === true);
+    if (!isInclusion) classQuery.modelQuery.select('-startUrl');
   }
 
   classQuery.modelQuery.populate([
     { path: 'createdBy', select: 'fullName image' },
     {
       path: 'comments',
-      match: { parentCommentId: null }, 
+      match: { parentCommentId: null, isHidden: { $ne: true } },
+      select: '-reportedBy',
       populate: [
         { path: 'user', select: 'fullName image role' },
         {
-          path: 'replies', 
+          path: 'replies',
+          match: { isHidden: { $ne: true } },
+          select: '-reportedBy',
           populate: { path: 'user', select: 'fullName image role' }
         }
       ]

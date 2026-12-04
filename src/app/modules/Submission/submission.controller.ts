@@ -106,7 +106,8 @@ const getSingleSubmission = catchAsync(async (req, res) => {
   }
 
   // Security: If user is a student, ensure they only see their own submission
-  if (req.user.role === 'student' && result.student._id.toString() !== req.user.userId) {
+  // (student is null if that account was deleted; treat it as "not yours")
+  if (req.user.role === 'student' && (result.student as any)?._id?.toString() !== req.user.userId) {
     throw new AppError(httpStatus.FORBIDDEN, "You are not authorized to view this submission");
   }
 

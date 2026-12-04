@@ -22,6 +22,9 @@ const getAllFAQFromDB = async (query: Record<string, unknown>) => {
 };
 const getSingleFAQFromDB = async (id: string) => {
   const result = await FAQModel.findById(id);
+  if (!result) {
+    throw new AppError(httpStatus.NOT_FOUND, 'FAQ not found!');
+  }
   return result;
 };
 

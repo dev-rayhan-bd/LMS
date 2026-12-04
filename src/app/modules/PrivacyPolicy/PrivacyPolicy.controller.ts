@@ -13,6 +13,10 @@ import sendResponse from '../../utils/sendResponse';
 const createOrUpdatePrivacyPolicy = catchAsync(async (req: Request, res: Response) => {
   const { privacyPolicy } = req.body;
 
+  if (typeof privacyPolicy !== 'string' || privacyPolicy.trim() === '') {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Privacy policy text is required');
+  }
+
   // Check if Privacy Policy exists; if it does, update, otherwise create
   const existingPrivacyPolicy = await PrivacyPolicy.findOne();
 
@@ -24,7 +28,8 @@ const createOrUpdatePrivacyPolicy = catchAsync(async (req: Request, res: Respons
       { runValidators: true },
     );
 
-    if (!updatedPrivacyPolicy.modifiedCount) {
+    // matchedCount: saving the same text again is not a failure.
+    if (!updatedPrivacyPolicy.matchedCount) {
       throw new AppError(httpStatus.BAD_REQUEST,('Failed to update Privacy Policy'));
     }
 

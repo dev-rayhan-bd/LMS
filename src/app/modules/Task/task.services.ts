@@ -4,8 +4,17 @@ import { CommentModel } from "../Announcement/announcement.model";
 import { SubmissionModel } from "../Submission/submission.model";
 import { ITask } from "./task.interface";
 import { TaskModel } from "./task.model";
+import { SAFE_USER_SELECT } from "../User/user.model";
+import { parseTaskDateTime } from '../../utils/taskDateTime';
+import { CourseModel } from "../Course/course.model";
+import AppError from "../../errors/AppError";
+import httpStatus from "http-status";
 
 const createTaskIntoDB = async (payload: ITask) => {
+  const courseExists = await CourseModel.exists({ _id: payload.course });
+  if (!courseExists) {
+    throw new AppError(httpStatus.NOT_FOUND, 'Course not found!');
+  }
   const result = await TaskModel.create(payload);
   await sendNotificationToCourse(
     payload.course.toString(),
@@ -25,7 +34,7 @@ const createTaskIntoDB = async (payload: ITask) => {
 
 const getAllTasksFromDB = async (query: Record<string, unknown>) => {
   const taskQuery = new QueryBuilder(
-    TaskModel.find().populate('course createdBy'),
+    TaskModel.find().populate([{ path: 'course' }, { path: 'createdBy', select: SAFE_USER_SELECT }]),
     query
   )
     .search(['title', 'type'])
@@ -90,7 +99,7 @@ const getAllTasksFromDB = async (query: Record<string, unknown>) => {
 //       const now = new Date();
       
 //       // Handle potential space or formatting issues in AM/PM time
-//       const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+//       const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 
 //       let userStatus = "Due Soon"; // Default status
 
@@ -125,16 +134,6 @@ const getTasksByCourseFromDB = async (
     TaskModel.find({ course: courseId }).populate({
       path: 'createdBy',
       select: 'fullName image'
-    }) .populate({
-      path: 'comments',
-      match: { parentCommentId: null },
-      populate: [
-        { path: 'user', select: 'fullName image role' }, 
-        { 
-          path: 'replies', 
-          populate: { path: 'user', select: 'fullName image role' } 
-        }
-      ]
     }),
     query
   )
@@ -149,10 +148,13 @@ const getTasksByCourseFromDB = async (
 
   const tasksWithComments = await Promise.all(tasks.map(async (task: any) => {
     const taskObj = task.toObject();
-    const comments = await CommentModel.find({ taskId: task._id, parentCommentId: null })
+    const comments = await CommentModel.find({ taskId: task._id, parentCommentId: null, isHidden: { $ne: true } })
+      .select('-reportedBy')
       .populate('user', 'fullName image role')
       .populate({
         path: 'replies',
+        match: { isHidden: { $ne: true } },
+        select: '-reportedBy',
         populate: { path: 'user', select: 'fullName image role' }
       });
 
@@ -181,7 +183,7 @@ const getTasksByCourseFromDB = async (
 
     const resultWithStatus = tasksWithComments.map((task: any) => {
       const now = new Date();
-      const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+      const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
 
       let userStatus = "Due Soon"; // Default
 
@@ -213,13 +215,14 @@ const getSingleTaskWithUserStatus = async (taskId: string, userId: string, role:
   const task = await TaskModel.findById(taskId).populate({
     path: 'createdBy',
     select: 'fullName image'
-  }).lean();
+  });
 
   if (!task) return null;
+  const taskObj = task.toObject(); // toObject keeps the `status` virtual that lean() dropped
 
   // 2. If the user is NOT a student, return the task without submissionInfo
   if (role !== 'student') {
-    return task;
+    return taskObj;
   }
 
   // 3. Logic for students only: determine submission status
@@ -233,7 +236,7 @@ const getSingleTaskWithUserStatus = async (taskId: string, userId: string, role:
     submissionStatus = "submitted";
   } else {
     const now = new Date();
-    const endDateTime = new Date(`${task.endDate} ${task.endTime}`);
+    const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
     
     // If deadline passed and not submitted, mark as "missing"
     if (now > endDateTime) {
@@ -243,7 +246,7 @@ const getSingleTaskWithUserStatus = async (taskId: string, userId: string, role:
 
   // 4. Return task with submissionInfo only for students
   return {
-    ...task,
+    ...taskObj,
     submissionInfo: {
       isSubmitted,
       status: submissionStatus

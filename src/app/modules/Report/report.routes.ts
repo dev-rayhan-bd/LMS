@@ -1,28 +1,29 @@
 import express from 'express';
 import auth from '../../middleware/auth';
+import { courseAccess, CourseResolvers, studentParamAccess } from '../../middleware/courseAccess';
 import { ReportControllers } from './report.controller';
 import { USER_ROLE } from '../Auth/auth.constant';
 
 const router = express.Router();
 
 // Student access for individual progress circles (Image 3)
-router.get('/my-report/:courseId', auth('student'), ReportControllers.getMyReport);
+router.get('/my-report/:courseId', auth('student'), courseAccess(CourseResolvers.param('courseId')), ReportControllers.getMyReport);
 
 // Teacher access for Dashboard Header Counts (Image 1)
-router.get('/course-overview/:courseId', auth('teacher', 'assistant'), ReportControllers.getCourseOverview);
+router.get('/course-overview/:courseId', auth('teacher', 'assistant'), courseAccess(CourseResolvers.param('courseId')), ReportControllers.getCourseOverview);
 
 // Teacher access for Student Status List (Image 2)
-router.get('/student-list/:courseId', auth('teacher', 'assistant','student'), ReportControllers.getCourseStudentsStatus);
+router.get('/student-list/:courseId', auth('teacher', 'assistant','student'), courseAccess(CourseResolvers.param('courseId')), ReportControllers.getCourseStudentsStatus);
 
 router.get(
   '/overall-stats/:courseId',
   auth('teacher', 'assistant', 'superAdmin'),
-  ReportControllers.getOverallAcademicStats
+  courseAccess(CourseResolvers.param('courseId')), ReportControllers.getOverallAcademicStats
 );
 router.get(
   '/tabular-report/:courseId',
   auth('teacher', 'assistant', 'superAdmin'),
-  ReportControllers.getTabularReport
+  courseAccess(CourseResolvers.param('courseId')), ReportControllers.getTabularReport
 );
 
 
@@ -40,14 +41,14 @@ router.get(
 router.get(
   '/view-progress/:courseId/:studentId',
   auth('teacher', 'assistant', 'superAdmin','student'),
-  ReportControllers.getStudentProgressForInstructors
+  courseAccess(CourseResolvers.param('courseId')), studentParamAccess('studentId'), ReportControllers.getStudentProgressForInstructors
 );
 
 // parent (View Progress Page)
 router.get(
   '/child-progress/:courseId/:childId',
   auth('parent'),
-  ReportControllers.getChildCourseProgress
+  studentParamAccess('childId'), ReportControllers.getChildCourseProgress
 );
 
 
@@ -60,13 +61,13 @@ router.get(
 router.get(
   '/my-marks-history/:courseId', 
   auth(USER_ROLE.student), 
-  ReportControllers.getMyMarksHistory
+  courseAccess(CourseResolvers.param('courseId')), ReportControllers.getMyMarksHistory
 );
 
 router.get(
   '/my-attendance-history/:courseId', 
   auth(USER_ROLE.student), 
-  ReportControllers.getMyAttendanceHistory
+  courseAccess(CourseResolvers.param('courseId')), ReportControllers.getMyAttendanceHistory
 );
 
 
@@ -76,14 +77,14 @@ router.get(
 router.get(
   '/student-marks/:courseId/:studentId',
   auth(USER_ROLE.teacher, USER_ROLE.assistant, USER_ROLE.superAdmin,USER_ROLE.parent),
-  ReportControllers.getStudentMarksHistory
+  courseAccess(CourseResolvers.param('courseId')), studentParamAccess('studentId'), ReportControllers.getStudentMarksHistory
 );
 
 
 router.get(
   '/student-attendance/:courseId/:studentId',
   auth(USER_ROLE.teacher, USER_ROLE.assistant, USER_ROLE.superAdmin,USER_ROLE.parent),
-  ReportControllers.getStudentAttendanceHistory
+  courseAccess(CourseResolvers.param('courseId')), studentParamAccess('studentId'), ReportControllers.getStudentAttendanceHistory
 );
 
 

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { APP_TIMEZONE } from '../../config/timezone';
 import { UserModel } from '../User/user.model';
 import AppError from '../../errors/AppError';
 import httpStatus from 'http-status';
@@ -27,13 +28,25 @@ const exchangeCodeForToken = async (userId: string, code: string) => {
 };
 
 // token auto refresh logic when access token is about to expire (within 5 minutes) or already expired
-const getValidAccessToken = async (userId: string) => {
+// One refresh at a time per user: Zoom refresh tokens are single-use, so two parallel
+// refreshes would make the second one fail and disconnect the account.
+const refreshInFlight = new Map<string, Promise<string>>();
+
+const getValidAccessToken = async (userId: string): Promise<string> => {
+  const pending = refreshInFlight.get(userId);
+  if (pending) return pending;
+  const promise = getValidAccessTokenUncached(userId).finally(() => refreshInFlight.delete(userId));
+  refreshInFlight.set(userId, promise);
+  return promise;
+};
+
+const getValidAccessTokenUncached = async (userId: string): Promise<string> => {
   const user = await UserModel.findById(userId);
   if (!user || !user.zoomRefreshToken) throw new AppError(httpStatus.BAD_REQUEST, "Zoom not connected. Please connect your Zoom account first.");
 
   //if access token is still valid for more than 5 minutes, return it
   if (user.zoomTokenExpiresAt && user.zoomTokenExpiresAt > new Date(Date.now() + 5 * 60 * 1000)) {
-    return user.zoomAccessToken;
+    return user.zoomAccessToken as string;
   }
 
   try {
@@ -68,7 +81,7 @@ const createZoomMeeting = async (userId: string, classTitle: string, startTime: 
       topic: classTitle,
       type: 2,
       start_time: startTime,
-      timezone: 'Africa/Cairo',
+      timezone: APP_TIMEZONE,
       duration: 60,
       settings: {
         join_before_host: false, 
@@ -94,7 +107,8 @@ const createZoomMeeting = async (userId: string, classTitle: string, startTime: 
   } catch (error: any) {
     if (error.response && error.response.data) {
       console.error("Zoom API Error:", JSON.stringify(error.response.data, null, 2));
-      throw new AppError(error.response.status, `Zoom API Error: ${error.response.data.message || JSON.stringify(error.response.data)}`);
+      // A Zoom-side failure is a gateway error for our client (Zoom's 401 must not look like our own 401).
+      throw new AppError(httpStatus.BAD_GATEWAY, `Zoom API Error: ${error.response.data.message || 'request failed'}`);
     }
     throw new AppError(httpStatus.INTERNAL_SERVER_ERROR, "Failed to create Zoom meeting");
   }

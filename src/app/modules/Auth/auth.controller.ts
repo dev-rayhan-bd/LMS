@@ -1,3 +1,5 @@
+import AppError from '../../errors/AppError';
+import { UserModel } from '../User/user.model';
 
 import httpStatus from 'http-status';
 
@@ -17,8 +19,14 @@ const registerUser = async (
 ) => {
   try {
     
-    const userPayload = req.body;
-// console.log("userpayload--->",userPayload);
+    const userPayload = req.body ?? {};
+    // Reject duplicates before uploading anything, so no orphan image is left in S3.
+    if (typeof userPayload.email === 'string' && userPayload.email.trim() !== '') {
+      const existing = await UserModel.findOne({ email: userPayload.email.trim().toLowerCase() }).select('_id');
+      if (existing) {
+        throw new AppError(httpStatus.CONFLICT, 'This user already exists!');
+      }
+    }
    if (req.file) {
       const imageUrl = await uploadImage(req);
       userPayload.image = imageUrl;
@@ -167,7 +175,6 @@ const verifyYourOTP = catchAsync(async (req:Request, res:Response) => {
     // console.log('refreshToken',refreshToken);
   
     const result = await AuthServices.refreshToken(refreshToken);
-    console.log('refreshToken',result);
   
     sendResponse(res, {
       statusCode: httpStatus.OK,

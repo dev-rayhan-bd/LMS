@@ -1,4 +1,5 @@
 import { UserModel } from "../User/user.model";
+import { APP_TIMEZONE } from "../../config/timezone";
 
 const getAdminDashboardStatsFromDB = async (year: number) => {
   
@@ -10,19 +11,21 @@ const getAdminDashboardStatsFromDB = async (year: number) => {
   ]);
 
   // aggregation(Monthly Growth)
-  const startOfYear = new Date(`${year}-01-01`);
-  const endOfYear = new Date(`${year}-12-31T23:59:59`);
+  // Whole calendar year in Egypt time, the same zone $month below groups by.
+  const safeYear = Number.isInteger(year) && year >= 1970 && year <= 9999 ? year : new Date().getFullYear();
+  const startOfYear = new Date(safeYear, 0, 1);
+  const startOfNextYear = new Date(safeYear + 1, 0, 1);
 
   const growthData = await UserModel.aggregate([
     {
       $match: {
         role: 'student',
-        createdAt: { $gte: startOfYear, $lte: endOfYear }
+        createdAt: { $gte: startOfYear, $lt: startOfNextYear }
       }
     },
     {
       $group: {
-        _id: { $month: "$createdAt" },
+        _id: { $month: { date: "$createdAt", timezone: APP_TIMEZONE } },
         count: { $sum: 1 }
       }
     },

@@ -7,8 +7,11 @@ import { UserModel } from "./user.model";
 import QueryBuilder from "../../builder/QueryBuilder";
 import { sendPushNotification, notifyParentsOfProfileChange } from "../../utils/sendNotification";
 import { CourseModel } from "../Course/course.model";
+import { removeAssistantFromAllCourses } from '../Course/course.utils';
 import { StudentProgressModel } from "../Report/report.model";
 import { AttendanceModel } from "../Attendence/attendence.model";
+import { SubmissionModel } from "../Submission/submission.model";
+import { NotificationModel } from "../Notification/notification.model";
 
 
 
@@ -24,7 +27,11 @@ const updateProfileFromDB = async (id: string, payload: TEditProfile) => {
   if (payload.firstName && payload.firstName !== currentUser.firstName) changedFields.push('name');
   if (payload.lastName && payload.lastName !== currentUser.lastName) changedFields.push('name');
   if (payload.contact && payload.contact !== currentUser.contact) changedFields.push('contact');
-  if (payload.dob && payload.dob !== currentUser.dob?.toString()) changedFields.push('date of birth');
+  // dob arrives as a Date (zod transform); compare timestamps, not a Date with a string.
+  if (
+    payload.dob &&
+    new Date(payload.dob as any).getTime() !== (currentUser.dob ? new Date(currentUser.dob).getTime() : NaN)
+  ) changedFields.push('date of birth');
   if (payload.gender && payload.gender !== currentUser.gender) changedFields.push('gender');
 
   const firstName = payload.firstName || currentUser.firstName;
@@ -52,6 +59,9 @@ const getMyProfileFromDB = async (id: string) => {
     select: 'fullName image contact email', 
   });
 
+  if (!result) {
+    throw new AppError(httpStatus.NOT_FOUND, "User not found!");
+  }
   return result; 
 };
 const getSingleProfileFromDB = async (id: string, ) => {
@@ -61,52 +71,58 @@ const getSingleProfileFromDB = async (id: string, ) => {
 };
 
 
-const deletePrifileFromDB = async (id: string) => {
-  const event = await UserModel.findByIdAndDelete(id);
-
-  if (!event) {
-    throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
-  }
-
-  return event; // return deleted user if neededd
-};
-
-const deleteUserFromDB = async (id: string) => {
-
+/**
+ * Deletes a user and every reference to them, so no course/report keeps pointing at a
+ * missing account. Used both by "delete my profile" and by the admin delete, so the
+ * two behave identically.
+ */
+const deleteUserWithCleanup = async (id: string) => {
   const user = await UserModel.findById(id);
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
   }
 
+  // Never leave the system without an administrator.
+  if (user.role === 'superAdmin') {
+    const otherAdmins = await UserModel.countDocuments({ role: 'superAdmin', _id: { $ne: user._id } });
+    if (otherAdmins === 0) {
+      throw new AppError(httpStatus.BAD_REQUEST, 'The last super admin account cannot be deleted.');
+    }
+  }
 
   if (user.role === 'student') {
-
-    await CourseModel.updateMany(
-      { students: id }, 
-      { 
-        $pull: { students: id }, 
-        $inc: { totalEnrolled: -1 } 
-      }
-    );
-
-   
-    await StudentProgressModel.deleteMany({ student: id });
-    
- 
-    await AttendanceModel.deleteMany({ student: id });
+    // Remove from courses and keep totalEnrolled equal to the real number of students.
+    await CourseModel.updateMany({ students: user._id }, [
+      {
+        $set: {
+          students: { $filter: { input: '$students', as: 's', cond: { $ne: ['$$s', user._id] } } },
+        },
+      },
+      { $set: { totalEnrolled: { $size: '$students' } } },
+    ], { updatePipeline: true });
+    await StudentProgressModel.deleteMany({ student: user._id });
+    await AttendanceModel.deleteMany({ student: user._id });
+    await SubmissionModel.deleteMany({ student: user._id });
   }
-
 
   if (user.role === 'teacher' || user.role === 'assistant') {
-
-    await CourseModel.updateMany({ teacherId: id }, { $set: { teacherId: null } });
-    await CourseModel.updateMany({ assistantId: id }, { $set: { assistantId: null } });
+    await CourseModel.updateMany({ teacherId: user._id }, { $set: { teacherId: null } });
+    // Removes only this assistant; other assistants on the same courses stay assigned.
+    await removeAssistantFromAllCourses(id);
   }
 
-  const deletedUser = await UserModel.findByIdAndDelete(id);
+  if (user.role === 'parent') {
+    await UserModel.updateMany({ parentIds: user._id }, { $pull: { parentIds: user._id } });
+  }
 
-  return deletedUser;
+  await NotificationModel.deleteMany({ user: user._id });
+
+  return await UserModel.findByIdAndDelete(id);
 };
+
+const deletePrifileFromDB = async (id: string) => deleteUserWithCleanup(id);
+
+const deleteUserFromDB = async (id: string) => deleteUserWithCleanup(id);
 
 const getAllUserFromDB = async (query: Record<string, unknown>) => {
   const queryBuilder = new QueryBuilder(UserModel.find(), query);
@@ -116,11 +132,20 @@ const getAllUserFromDB = async (query: Record<string, unknown>) => {
 
   return { meta, result };
 };
-const blockUserFromDB = async (id: string, status: string) => {
+const blockUserFromDB = async (id: string, status: unknown, actorId?: string) => {
+  if (status !== 'blocked' && status !== 'in-progress') {
+    throw new AppError(httpStatus.BAD_REQUEST, "status must be 'blocked' or 'in-progress'");
+  }
 
   const user = await UserModel.findById(id);
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
+  }
+  if (actorId && user._id.toString() === actorId) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'You cannot change your own status.');
+  }
+  if (user.role === 'superAdmin') {
+    throw new AppError(httpStatus.BAD_REQUEST, 'A super admin cannot be blocked.');
   }
 
 
@@ -143,6 +168,10 @@ const approveUserFromDB = async (id: string) => {
   if (user.status === 'in-progress') {
     throw new AppError(httpStatus.BAD_REQUEST, 'User is already approved!');
   }
+  // Approval is only for pending sign-ups; a blocked user must be unblocked explicitly.
+  if (user.status !== 'pending') {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Only pending users can be approved.');
+  }
 
   const result = await UserModel.findByIdAndUpdate(
     id,
@@ -161,7 +190,12 @@ const approveUserFromDB = async (id: string) => {
   return result;
 };
 
-const assignParentToStudentInDB = async (studentId: string, parentIds: string[]) => {
+const assignParentToStudentInDB = async (studentId: string, rawParentIds: unknown[]) => {
+  // Ignore duplicates/empties so [p1, p1] does not fail the count check below.
+  const parentIds = [...new Set(rawParentIds.filter((p): p is string => typeof p === 'string' && p.trim() !== ''))];
+  if (parentIds.length === 0) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Please provide parentIds');
+  }
   // 1. Validate all parent IDs exist and have 'parent' role
   const parents = await UserModel.find({ _id: { $in: parentIds }, role: 'parent' });
   if (parents.length !== parentIds.length) {

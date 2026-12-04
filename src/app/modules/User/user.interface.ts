@@ -18,11 +18,13 @@ export interface TUser {
   verification?: {
     code: string | null;
     expireDate: Date | null;
+    attempts?: number;
   };
 
   status: string;
   fcmToken: string;
   passwordChangedAt?: Date;
+  passwordResetAllowedUntil?: Date | null;
   role: TUserRole;
 zoomAccessToken?: string;
   zoomRefreshToken?: string;

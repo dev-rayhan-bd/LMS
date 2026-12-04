@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import express, { NextFunction, Request, Response } from 'express';
+import parseBody from '../../middleware/parseBody';
 
 
 
@@ -19,22 +20,10 @@ const router = express.Router();
 
 router.patch(
   '/edit-profile',
-  upload.single('image'),
-  (req: Request, res: Response, next: NextFunction) => {
-    try {
-  
-      if (req.body.body) {
-        req.body = JSON.parse(req.body.body);
-      }
-      next();
-    } catch (error) {
-      return res.status(400).json({ 
-        success: false,
-        message: 'Invalid JSON format' 
-      });
-    }
-  },
+  // auth first, so anonymous callers cannot make the server buffer large uploads
   auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student,USER_ROLE.parent,USER_ROLE.assistant),
+  upload.single('image'),
+  parseBody,
   validateRequest(editProfileSchema),
   UserControllers.updateProfile,
 );
@@ -54,8 +43,8 @@ router.get(
 );
 router.get(
   '/single/:id',
- 
-
+  // Login required (was public). Sensitive fields are stripped by the user schema's toJSON.
+  auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student,USER_ROLE.parent,USER_ROLE.assistant),
   UserControllers.getSingleProfile,
 );
 router.get(

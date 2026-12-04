@@ -14,6 +14,10 @@ import catchAsync from '../../utils/catchAsync';
 const createOrUpdateTerms = catchAsync(async (req: Request, res: Response) => {
   const { aboutUs } = req.body;
 
+  if (typeof aboutUs !== 'string' || aboutUs.trim() === '') {
+    throw new AppError(httpStatus.BAD_REQUEST, 'About us text is required');
+  }
+
   // Check if Privacy Policy exists; if it does, update, otherwise create
   const existingTerms = await Terms.findOne();
 
@@ -25,7 +29,8 @@ const createOrUpdateTerms = catchAsync(async (req: Request, res: Response) => {
       { runValidators: true },
     );
 
-    if (!updatedPrivacyPolicy.modifiedCount) {
+    // matchedCount: saving the same text again is not a failure.
+    if (!updatedPrivacyPolicy.matchedCount) {
       throw new AppError(httpStatus.BAD_REQUEST,('Failed to update About us'));
     }
 

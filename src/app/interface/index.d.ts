@@ -5,6 +5,8 @@ declare global {
     
     interface Request {
       user: JwtPayload;
+      /** Exact request bytes, kept by express.json() so webhook signatures can be checked. */
+      rawBody?: Buffer;
     }
   }
 }

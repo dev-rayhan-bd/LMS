@@ -110,7 +110,8 @@ const getChildCourseProgress = catchAsync(async (req, res) => {
     const parentId = req.user.userId;
 
     // Security: Check if child belongs to this parent
-    const isAuthorized = await UserModel.findOne({ _id: childId, parentId: parentId });
+    // Parent-of-child is checked by studentParamAccess on the route; this is a second guard.
+    const isAuthorized = await UserModel.exists({ _id: childId, parentIds: parentId });
     if (!isAuthorized) {
         throw new AppError(403, "Access Denied: You are not this student's parent.");
     }

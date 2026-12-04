@@ -9,24 +9,20 @@ import { TErrorSources, TGenericErrorResponse } from '../interface/error';
 
 
 const handleDuplicateError = (err: any): TGenericErrorResponse => {
-  // Extract value  using regex
-  const match = err.message.match(/"([^"]*)"/);
-
-  // The extracted value will be in the first capturing group
-  const extractedMessage = match && match[1];
+  // Name the duplicated field(s) without echoing the stored values back to the client.
+  const fields = Object.keys(err?.keyValue ?? err?.keyPattern ?? {});
+  const label = fields.length ? fields.join(', ') : 'value';
 
   const errorSources: TErrorSources = [
     {
-      path: '',
-      message: `${extractedMessage} is already exists`,
+      path: fields[0] ?? '',
+      message: `A record with this ${label} already exists`,
     },
   ];
 
-  const statusCode = 400;
-
   return {
-    statusCode,
-    message: 'Invalid ID',
+    statusCode: 409,
+    message: 'Duplicate value',
     errorSources,
   };
 };

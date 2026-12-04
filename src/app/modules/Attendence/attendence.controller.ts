@@ -2,6 +2,7 @@ import httpStatus from "http-status";
 import catchAsync from "../../utils/catchAsync";
 import sendResponse from "../../utils/sendResponse";
 import { AttendanceServices } from "./attendence.services";
+import { getStaffCourseIds, isCourseStaffRole } from "../Course/course.utils";
 
 const markAttendance = catchAsync(async (req, res) => {
 
@@ -25,7 +26,11 @@ const markAttendance = catchAsync(async (req, res) => {
 });
 
 const getAllAttendance = catchAsync(async (req, res) => {
-  const result = await AttendanceServices.getAllAttendanceFromDB(req.query);
+  // Teachers and assistants only see attendance of the courses they are assigned to.
+  const allowedCourseIds = isCourseStaffRole(req.user.role)
+    ? await getStaffCourseIds(req.user.role, req.user.userId)
+    : undefined;
+  const result = await AttendanceServices.getAllAttendanceFromDB(req.query, allowedCourseIds);
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,

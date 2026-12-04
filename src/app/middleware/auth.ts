@@ -64,14 +64,25 @@ const auth = (...requiredRoles: TUserRole[]) => {
     }
 
     const decodedUser = verifyToken(token, config.jwt_access_secret as Secret);
-    const { role, userId } = decodedUser;
-    
- 
+    const { userId, iat } = decodedUser;
+
+
     const user = await UserModel.findById(userId);
 
     if (!user) {
       throw new AppError(httpStatus.NOT_FOUND, 'This user is not found!');
     }
+
+    // Tokens issued before the last password change/reset are no longer valid.
+    if (
+      user.passwordChangedAt &&
+      UserModel.isJWTIssuedBeforePasswordChanged(user.passwordChangedAt, iat as number)
+    ) {
+      throw new AppError(httpStatus.UNAUTHORIZED, 'You are not authorized!');
+    }
+
+    // Authorise with the role stored in the database, not the one baked into the token.
+    const role = user.role;
 
   
     if (user.status === 'pending') {
@@ -90,7 +101,8 @@ const auth = (...requiredRoles: TUserRole[]) => {
       throw new AppError(httpStatus.UNAUTHORIZED, 'You are not authorized!');
     }
 
-    req.user = decodedUser as JwtPayload & { role: string };
+    // Downstream code reads req.user.role / userId; use the current database role.
+    req.user = { ...decodedUser, userId: user._id.toString(), role } as JwtPayload & { role: string };
     next();
   });
 };

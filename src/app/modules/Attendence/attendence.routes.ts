@@ -1,7 +1,22 @@
 import express from 'express';
 import auth from '../../middleware/auth';
+import { courseAccess, CourseResolvers } from '../../middleware/courseAccess';
 import validateRequest from '../../middleware/validateRequest';
 import { AttendanceControllers } from './attendence.controller';
+import { AttendanceValidations } from './attendence.validation';
+import catchAsync from '../../utils/catchAsync';
+
+// The body is either one record or { attendances: [...] }. Both are validated and
+// turned into { attendances: [...] } so the access check and the handler see one shape.
+const validateAttendanceBody = catchAsync(async (req, _res, next) => {
+  const body = req.body ?? {};
+  if (body.attendances !== undefined) {
+    req.body = await AttendanceValidations.bulkAttendanceSchema.parseAsync(body);
+  } else {
+    req.body = { attendances: [await AttendanceValidations.markAttendanceSchema.parseAsync(body)] };
+  }
+  next();
+});
 
 
 const router = express.Router();
@@ -9,8 +24,8 @@ const router = express.Router();
 router.post(
   '/mark',
   auth('teacher', 'assistant'),
-  // validateRequest(AttendanceValidations.markBulkSchema), // optional validation logic
-  AttendanceControllers.markAttendance
+  validateAttendanceBody,
+  courseAccess(CourseResolvers.attendanceBody()), AttendanceControllers.markAttendance
 );
 
 router.get(
@@ -29,26 +44,26 @@ router.get(
 router.get(
   '/stats/:courseId',
   auth('teacher', 'assistant', 'superAdmin'),
-  AttendanceControllers.getOverallStats
+  courseAccess(CourseResolvers.param('courseId')), AttendanceControllers.getOverallStats
 );
 
 router.get(
   '/my-stats/:courseId', 
   auth('student'), 
-  AttendanceControllers.getMyStats
+  courseAccess(CourseResolvers.param('courseId')), AttendanceControllers.getMyStats
 );
 
 
 router.get(
   '/course-attendance/:classId',
   auth('teacher', 'assistant', 'superAdmin'),
-  AttendanceControllers.getCourseAttendanceList
+  courseAccess(CourseResolvers.classParam('classId')), AttendanceControllers.getCourseAttendanceList
 );
 
 router.get(
   '/class-attendance/:classId',
   auth('teacher', 'assistant', 'superAdmin'), 
-  AttendanceControllers.getClassAttendanceList
+  courseAccess(CourseResolvers.classParam('classId')), AttendanceControllers.getClassAttendanceList
 );
 
 

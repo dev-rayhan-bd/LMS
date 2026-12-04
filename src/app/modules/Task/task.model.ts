@@ -1,5 +1,6 @@
 import { model, Schema } from "mongoose";
 import { ITask } from "./task.interface";
+import { parseTaskDateTime } from '../../utils/taskDateTime';
 
 const taskSchema = new Schema<ITask>({
   course: { type: Schema.Types.ObjectId, ref: 'Course', required: true },
@@ -23,7 +24,7 @@ const taskSchema = new Schema<ITask>({
 taskSchema.virtual('status').get(function() {
   const now = new Date();
 
-  const endDateTime = new Date(`${this.endDate} ${this.endTime}`);
+  const endDateTime = (parseTaskDateTime(this.endDate, this.endTime) ?? new Date(NaN));
   
   return now > endDateTime ? 'time over' : 'active';
 });
