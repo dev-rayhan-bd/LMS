@@ -301,7 +301,15 @@ const getSingleTaskWithUserStatus = async (taskId: string, userId: string, role:
 
 
 
+// Opens or closes a task for submissions. Existing submissions and marks are untouched.
+const setSubmissionsClosedInDB = async (taskId: string, submissionsClosed: boolean) => {
+  const result = await TaskModel.findByIdAndUpdate(taskId, { $set: { submissionsClosed } }, { new: true });
+  if (!result) throw new AppError(httpStatus.NOT_FOUND, 'Task not found');
+  return result;
+};
+
 export const TaskServices = {
+  setSubmissionsClosedInDB,
   createTaskIntoDB,
   getAllTasksFromDB,
   getTasksByCourseFromDB,getSingleTaskWithUserStatus

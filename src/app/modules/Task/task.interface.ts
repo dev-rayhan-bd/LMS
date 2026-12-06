@@ -14,6 +14,7 @@ export interface ITask {
 documents?: string[];
    createdBy: Types.ObjectId;
    deadlineNotified?: boolean;
+   submissionsClosed?: boolean;
    status?: 'active' | 'time over';
      createdAt?: Date; 
   updatedAt?: Date;

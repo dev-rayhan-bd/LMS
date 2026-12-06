@@ -97,7 +97,19 @@ const getSingleTaskDetail = catchAsync(async (req, res) => {
 
 
 
+const setSubmissionStatus = catchAsync(async (req, res) => {
+  const { submissionsClosed } = req.body;
+  const result = await TaskServices.setSubmissionsClosedInDB(req.params.id as string, submissionsClosed);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: submissionsClosed ? 'Submissions closed' : 'Submissions opened',
+    data: result,
+  });
+});
+
 export const TaskControllers = {
+  setSubmissionStatus,
   createTask,
   getTasksByCourse,getSingleTaskDetail
 };

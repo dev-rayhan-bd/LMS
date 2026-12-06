@@ -26,6 +26,7 @@ export interface TUser {
   fcmToken: string;
   passwordChangedAt?: Date;
   passwordResetAllowedUntil?: Date | null;
+  passwordResetTokenHash?: string | null;
   role: TUserRole;
 zoomAccessToken?: string;
   zoomRefreshToken?: string;

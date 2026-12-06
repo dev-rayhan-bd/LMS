@@ -2,6 +2,7 @@ import express from 'express';
 
 
 import { AuthControllers } from './auth.controller';
+import { UserControllers } from '../User/user.controller';
 
 
 import { USER_ROLE } from './auth.constant';
@@ -59,6 +60,12 @@ router.post(
   '/verifyOtp',
   validateRequest(AuthValidation.verifyOtpSchema),
   AuthControllers.verifyYourOTP,
+);
+// Clears the caller's push token so this device stops getting their notifications.
+router.post(
+  '/logout',
+  auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student, USER_ROLE.parent, USER_ROLE.assistant),
+  UserControllers.logout,
 );
 router.post(
   '/regOtpVerify',

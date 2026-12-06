@@ -16,6 +16,9 @@ import crypto from "crypto";
 import { CourseModel } from "../Course/course.model";
 import { deleteUploadedFile } from "../../middleware/upload";
 
+const hashResetToken = (token: string) =>
+  crypto.createHash("sha256").update(token.trim().toLowerCase()).digest("hex");
+
 
 // register new user
 // const registeredUserIntoDB = async (payload: TUser) => {
@@ -229,6 +232,14 @@ export const verifyOTPForRegistration = async (email: string, otp: string) => {
   // This endpoint only completes registration. Without this check, a forgot-password OTP
   // could be used here as a password-less login for an already verified account.
   if (user.isOtpVerified) {
+    // A verified account still waiting for admin approval gets the same answer as the first,
+    // successful verification, so the app can show "pending approval" instead of an error.
+    if (user.status === 'pending') {
+      throw new AppError(
+        httpStatus.LOCKED,
+        "OTP verified successfully! However, your account is pending admin approval. You can login once approved."
+      );
+    }
     throw new AppError(httpStatus.BAD_REQUEST, "User is already verified!");
   }
   if (user.status === 'blocked') {
@@ -392,7 +403,10 @@ if (user.status === 'blocked') {
   }
   // Logging in with the password cancels a forgot-password reset that was never used.
   if (user.passwordResetAllowedUntil) {
-    await UserModel.updateOne({ _id: user._id }, { $set: { passwordResetAllowedUntil: null } });
+    await UserModel.updateOne(
+      { _id: user._id },
+      { $set: { passwordResetAllowedUntil: null, passwordResetTokenHash: null } }
+    );
   }
 
   const jwtPayload = {
@@ -530,6 +544,7 @@ const changePassword = async (
       passwordChangedAt: passwordChangedAt,
       // A pending forgot-password reset is cancelled by any successful password change.
       passwordResetAllowedUntil: null,
+      passwordResetTokenHash: null,
     }
   );
   if (!updated) {
@@ -560,7 +575,16 @@ const changePassword = async (
 const resetPassword = async (payload: {
   email: string;
   newPassword: string;
+  resetToken?: string;
 }) => {
+  // Older app versions send no token; they still rely on the 10-minute window opened by
+  // /verifyOtp. Once REQUIRE_PASSWORD_RESET_TOKEN is on, the token is mandatory.
+  if (!payload.resetToken && config.require_password_reset_token) {
+    throw new AppError(
+      httpStatus.FORBIDDEN,
+      "Please verify the OTP sent to your email before resetting your password."
+    );
+  }
   // checking if the user is exist
   // console.log("payload->",payload);
   const user = await UserModel.isUserExistsByEmail(payload.email);
@@ -580,12 +604,18 @@ const resetPassword = async (payload: {
 
   // A reset is only allowed right after the forgot-password OTP was verified (/verifyOtp),
   // and only once: the permission is consumed atomically by this same update.
+  // A token that was sent must match the one issued by /verifyOtp (only its hash is stored).
   const updated = await UserModel.findOneAndUpdate(
-    { _id: user._id, passwordResetAllowedUntil: { $gt: new Date() } },
+    {
+      _id: user._id,
+      passwordResetAllowedUntil: { $gt: new Date() },
+      ...(payload.resetToken ? { passwordResetTokenHash: hashResetToken(payload.resetToken) } : {}),
+    },
     {
       password: newHashedPassword,
       passwordChangedAt: new Date(),
       passwordResetAllowedUntil: null,
+      passwordResetTokenHash: null,
     }
   );
   if (!updated) {
@@ -716,12 +746,17 @@ export const verifyOTP = async (email: string, otp: string) => {
 
   //  If successful, clear the OTP and allow one password reset within the next 10 minutes
   user.verification = undefined;
+  // The app passes resetToken to /resetPass; only its hash is kept in the database.
+  const resetToken = crypto.randomBytes(32).toString("hex");
   user.passwordResetAllowedUntil = new Date(Date.now() + 10 * 60 * 1000);
+  user.passwordResetTokenHash = hashResetToken(resetToken);
   await user.save();
 
   return {
     status: httpStatus.OK,
     message: "OTP verified successfully",
+    resetToken,
+    resetTokenExpiresInSeconds: 10 * 60,
   };
 };
 

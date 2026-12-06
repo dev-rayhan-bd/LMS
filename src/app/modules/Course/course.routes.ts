@@ -15,6 +15,8 @@ router.patch('/update-info/:id', auth(USER_ROLE.superAdmin), upload.single('imag
 
 router.patch('/assign-teacher/:id', auth(USER_ROLE.superAdmin), CourseControllers.assignTeacher);
 
+router.patch('/unassign-teacher/:id', auth(USER_ROLE.superAdmin), CourseControllers.unassignTeacher);
+
 router.patch('/assign-assistant/:id', auth(USER_ROLE.superAdmin), CourseControllers.assignAssistant);
 
 router.patch('/remove-assistant/:id', auth(USER_ROLE.superAdmin), CourseControllers.removeAssistant);

@@ -198,6 +198,15 @@ const assignTeacherInDB = async (id: string, teacherId: string) => {
   return result;
 };
 
+// Removes the course's teacher. The course and its content are kept; it simply has no teacher
+// until a new one is assigned with assign-teacher.
+const unassignTeacherInDB = async (id: string) => {
+  const courseId = requireId(id, 'course ID');
+  const result = await CourseModel.findByIdAndUpdate(courseId, { $set: { teacherId: null } }, { new: true });
+  if (!result) throw new AppError(httpStatus.NOT_FOUND, 'Course not found');
+  return result;
+};
+
 
 // Adds one or more assistants to a course. Existing assistants are kept; re-assigning
 // someone who is already on the course is a no-op. Accepts the legacy `assistantId`
@@ -499,6 +508,7 @@ export const CourseServices = {
   createCourseIntoDB,
   updateCourseInfoInDB,
   assignTeacherInDB,
+  unassignTeacherInDB,
   assignAssistantInDB,
   removeAssistantFromCourseInDB,
   addStudentToCourseInDB,

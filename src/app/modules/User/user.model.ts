@@ -15,6 +15,7 @@ export const SENSITIVE_USER_FIELDS = [
   "zoomRefreshToken",
   "zoomTokenExpiresAt",
   "passwordResetAllowedUntil",
+  "passwordResetTokenHash",
 ] as const;
 
 // Space-separated exclusion for .select() / populate select on lean queries.
@@ -90,6 +91,8 @@ const userSchema = new Schema<TUser, User, IUserMethods>(
     passwordChangedAt: { type: Date },
     // Set when a forgot-password OTP is verified; /resetPass is only allowed until then (single use).
     passwordResetAllowedUntil: { type: Date, default: null },
+    // SHA-256 of the reset token /verifyOtp returns; /resetPass checks it. Cleared with the window above.
+    passwordResetTokenHash: { type: String, default: null },
     zoomAccessToken: { type: String, default: null },
 zoomRefreshToken: { type: String, default: null },
 zoomTokenExpiresAt: { type: Date, default: null },

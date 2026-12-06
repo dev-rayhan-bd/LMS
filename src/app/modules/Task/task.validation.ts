@@ -26,6 +26,11 @@ const createTaskValidationSchema = z
     }
   });
 
+const submissionStatusSchema = z.object({
+  submissionsClosed: z.boolean({ message: 'submissionsClosed must be true or false' }),
+});
+
 export const TaskValidations = {
   createTaskValidationSchema,
+  submissionStatusSchema,
 };

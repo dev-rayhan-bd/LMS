@@ -9,6 +9,7 @@ const FORBIDDEN_FIELDS = new Set([
   'zoomRefreshToken',
   'zoomTokenExpiresAt',
   'passwordResetAllowedUntil',
+  'passwordResetTokenHash',
   'startUrl',
 ]);
 

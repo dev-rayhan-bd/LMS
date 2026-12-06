@@ -31,5 +31,12 @@ router.get(
   courseAccess(CourseResolvers.taskParam('id')), TaskControllers.getSingleTaskDetail
 );
 
+// Body: { submissionsClosed: boolean }. true stops new submissions and edits for this task.
+router.patch(
+  '/submission-status/:id',
+  auth('teacher', 'assistant', 'superAdmin'),
+  validateRequest(TaskValidations.submissionStatusSchema),
+  courseAccess(CourseResolvers.taskParam('id')), TaskControllers.setSubmissionStatus
+);
 
 export const TaskRoutes = router;

@@ -330,7 +330,25 @@ const getMyChildrenFromDB = async (parentId: string) => {
 };
 
 
+// Firebase can rotate a device's push token at any time; the app sends the new one here.
+// A token belongs to one device, so it is taken off any other account that still has it
+// (the same rule as login).
+const updateFcmTokenInDB = async (userId: string, fcmToken: string) => {
+  await UserModel.updateMany({ fcmToken, _id: { $ne: userId } }, { $set: { fcmToken: '' } });
+  const result = await UserModel.findByIdAndUpdate(userId, { $set: { fcmToken } }, { new: true });
+  if (!result) throw new AppError(httpStatus.NOT_FOUND, 'User not found');
+  return null;
+};
+
+// Logout: the device stops receiving this user's push notifications.
+const clearFcmTokenInDB = async (userId: string) => {
+  await UserModel.updateOne({ _id: userId }, { $set: { fcmToken: '' } });
+  return null;
+};
+
 export const UserServices = {
+  updateFcmTokenInDB,
+  clearFcmTokenInDB,
   updateProfileFromDB,
   getMyProfileFromDB,
   deletePrifileFromDB,

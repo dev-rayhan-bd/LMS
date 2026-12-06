@@ -8,7 +8,7 @@ import parseBody from '../../middleware/parseBody';
 
 import { UserControllers } from './user.controller';
 
-import { editProfileSchema } from '../Auth/authValidation';
+import { editProfileSchema, updateFcmTokenSchema } from '../Auth/authValidation';
 
 import { USER_ROLE } from '../Auth/auth.constant';
 import { upload } from '../../middleware/multer';
@@ -52,6 +52,13 @@ router.get(
  
   auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student,USER_ROLE.parent,USER_ROLE.assistant),
   UserControllers.getAllUser,
+);
+
+router.patch(
+  '/fcm-token',
+  auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student, USER_ROLE.parent, USER_ROLE.assistant),
+  validateRequest(updateFcmTokenSchema),
+  UserControllers.updateFcmToken,
 );
 
 router.delete('/delete-profile',auth(USER_ROLE.teacher, USER_ROLE.superAdmin, USER_ROLE.student,USER_ROLE.parent,USER_ROLE.assistant),UserControllers.deleteProfile);

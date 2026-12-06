@@ -11,8 +11,26 @@ import { UserModel } from "../User/user.model";
 // First 40 characters for a push preview. Counts whole characters (an emoji is never cut
 // in half) and adds "..." only when something was actually cut off.
 const PREVIEW_LENGTH = 40;
+
+const HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'",
+};
+
+// Announcement details come from the dashboard's rich-text editor as HTML ("<p>X1 for you</p>").
+// A push notification is plain text, so tags are dropped, block ends become spaces and the
+// common entities are decoded before the preview is cut.
+const htmlToPlainText = (html: string) =>
+  html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<br\s*\/?>|<\/(p|div|li|h[1-6])>/gi, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(nbsp|amp|lt|gt|quot|apos|#39);/gi, (_, name: string) => HTML_ENTITIES[name.toLowerCase()] ?? ' ')
+    .replace(/&#(\d{1,7});/g, (_, code: string) => (Number(code) <= 0x10ffff ? String.fromCodePoint(Number(code)) : ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+
 const previewText = (text: unknown) => {
-  const chars = Array.from(String(text ?? '').trim());
+  const chars = Array.from(htmlToPlainText(String(text ?? '')));
   return chars.length > PREVIEW_LENGTH ? `${chars.slice(0, PREVIEW_LENGTH).join('')}...` : chars.join('');
 };
 

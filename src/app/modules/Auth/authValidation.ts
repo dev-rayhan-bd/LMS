@@ -135,6 +135,14 @@ const forgotPasswordSchema = z.object({
   email: emailSchema,
 });
 
+export const updateFcmTokenSchema = z.object({
+  fcmToken: z
+    .string({ message: "fcmToken is required" })
+    .trim()
+    .min(1, "fcmToken is required")
+    .max(4096, "fcmToken is too long"),
+});
+
 export const verifyOtpSchema = z.object({
   email: emailSchema,
   otp: z
@@ -154,6 +162,8 @@ const changePasswordValidationSchema = z.object({
 const resetPasswordValidationSchema = z.object({
   email: emailSchema,
   newPassword: passwordSchema,
+  // Returned by /verifyOtp. Optional so older app versions keep working (see config).
+  resetToken: z.string().trim().regex(/^[a-f0-9]{64}$/i, "Invalid reset token").optional(),
 });
 
 /**

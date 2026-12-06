@@ -35,4 +35,8 @@ export default {
   super_admin_password: process.env.SUPER_ADMIN_PASSWORD,
   super_admin_first_name: process.env.SUPER_ADMIN_FIRST_NAME,
   super_admin_last_name: process.env.SUPER_ADMIN_LAST_NAME,
+
+  // When "true", /auth/resetPass requires the resetToken returned by /auth/verifyOtp.
+  // Leave it off until every app version in use sends the token.
+  require_password_reset_token: process.env.REQUIRE_PASSWORD_RESET_TOKEN === 'true',
 };

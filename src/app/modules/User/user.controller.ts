@@ -143,7 +143,19 @@ const removeParent = catchAsync(async (req: Request, res: Response) => {
     data: result,
   });
 });
+const updateFcmToken = catchAsync(async (req: Request, res: Response) => {
+  const result = await UserServices.updateFcmTokenInDB(req.user?.userId as string, req.body.fcmToken);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Push token updated', data: result });
+});
+
+const logout = catchAsync(async (req: Request, res: Response) => {
+  const result = await UserServices.clearFcmTokenInDB(req.user?.userId as string);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Logged out', data: result });
+});
+
 export const UserControllers = {
+  updateFcmToken,
+  logout,
   updateProfile,
 
   getMyProfile,

@@ -13,7 +13,10 @@ const taskSchema = new Schema<ITask>({
   details: { type: String, required: true },
  documents: [{ type: String }],
   createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  deadlineNotified: { type: Boolean, default: false }
+  deadlineNotified: { type: Boolean, default: false },
+  // Set by the course's teacher/assistant to stop new submissions and edits, before or after
+  // the deadline. Late submissions are otherwise allowed (marked "late").
+  submissionsClosed: { type: Boolean, default: false }
 }, { 
   timestamps: true,
   toJSON: { virtuals: true },

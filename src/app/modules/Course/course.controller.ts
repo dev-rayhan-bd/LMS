@@ -26,6 +26,11 @@ const assignTeacher = catchAsync(async (req, res) => {
   sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Teacher assigned', data: result });
 });
 
+const unassignTeacher = catchAsync(async (req, res) => {
+  const result = await CourseServices.unassignTeacherInDB(req.params.id as string);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Teacher unassigned', data: result });
+});
+
 const assignAssistant = catchAsync(async (req, res) => {
   // Body: { assistantId: string } (legacy) and/or { assistantIds: string[] }
   const result = await CourseServices.assignAssistantInDB(req.params.id as string, req.body);
@@ -118,6 +123,7 @@ export const CourseControllers = {
   updateCourseInfo,
 
   assignTeacher,
+  unassignTeacher,
   assignAssistant,
   removeAssistant,
   addStudent,

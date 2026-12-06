@@ -23,9 +23,14 @@ const emptyMeta = (query: Record<string, unknown>) => {
   };
 };
 
+const SUBMISSIONS_CLOSED_MESSAGE = "Submissions for this task have been closed by your teacher.";
+
 const submitTaskIntoDB = async (payload: Partial<ISubmission>) => {
   const task = await TaskModel.findById(payload.task);
   if (!task) throw new AppError(httpStatus.NOT_FOUND, "Task not found");
+  if (task.submissionsClosed) {
+    throw new AppError(httpStatus.FORBIDDEN, SUBMISSIONS_CLOSED_MESSAGE);
+  }
 
   // The submission always belongs to the task's course, whatever course the client sent.
   payload.course = task.course;
@@ -105,6 +110,9 @@ const resubmitTaskIntoDB = async (id: string, studentId: string, payload: Partia
 
   const update: Partial<ISubmission> = { answerPdf: payload.answerPdf };
   const task = await TaskModel.findById(submission.task);
+  if (task?.submissionsClosed) {
+    throw new AppError(httpStatus.FORBIDDEN, SUBMISSIONS_CLOSED_MESSAGE);
+  }
   if (task) {
     const now = new Date();
     const endDateTime = (parseTaskDateTime(task.endDate, task.endTime) ?? new Date(NaN));
