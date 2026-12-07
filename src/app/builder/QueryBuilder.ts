@@ -119,7 +119,12 @@ class QueryBuilder<T> {
           const enumValues: string[] | undefined = schemaType.enumValues;
           if (enumValues && enumValues.length > 0) {
             // Enum fields (status, type, role, ...) match exactly, case-insensitive.
-            conditions.push({ [key]: { $regex: `^${escapeRegex(raw)}$`, $options: 'i' } });
+            // A comma-separated list matches any of its values: ?status=pending,blocked
+            // (no enum value contains a comma, so a single value behaves as before).
+            const values = raw.split(',').map((v) => v.trim()).filter(Boolean);
+            conditions.push({
+              [key]: { $regex: `^(${values.map(escapeRegex).join('|')})$`, $options: 'i' },
+            });
           } else {
             conditions.push({ [key]: { $regex: escapeRegex(raw), $options: 'i' } });
           }

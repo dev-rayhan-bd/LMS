@@ -16,6 +16,7 @@ import { StudentProgressModel } from '../Report/report.model';
 import {
   addAssistantsToCourse,
   readAssistantIdsFromPayload,
+  inactiveAccountReason,
   removeAssistantFromCourse,
   validateAssistantUsers,
 } from './course.utils';
@@ -47,15 +48,23 @@ const readStatus = (value: unknown): TCourseStatus | undefined => {
   return value as TCourseStatus;
 };
 
-/** Validates a teacher ID: the user must exist and have the teacher role. */
+/**
+ * Validates a teacher ID: the user must exist, have the teacher role, and be active
+ * (approved, not blocked) with a verified email, the same rule the dashboard's
+ * available-teachers list uses.
+ */
 const validateTeacher = async (teacherId: unknown): Promise<string> => {
   const id = requireId(teacherId, 'teacher ID');
-  const teacher = await UserModel.findById(id).select('role');
+  const teacher = await UserModel.findById(id).select('role status isOtpVerified');
   if (!teacher) {
     throw new AppError(httpStatus.NOT_FOUND, 'Teacher not found!');
   }
   if (teacher.role !== 'teacher') {
     throw new AppError(httpStatus.BAD_REQUEST, `The user you are trying to assign is a ${teacher.role}, not a teacher!`);
+  }
+  const problem = inactiveAccountReason(teacher);
+  if (problem) {
+    throw new AppError(httpStatus.BAD_REQUEST, `This teacher cannot be assigned: ${problem}.`);
   }
   return id;
 };
@@ -164,7 +173,13 @@ const updateCourseInfoInDB = async (id: string, payload: Partial<ICourse>) => {
   if (status) update.status = status;
   if (typeof raw.image === 'string' && raw.image) update.image = raw.image;
   if (raw.teacherId !== undefined && raw.teacherId !== null && raw.teacherId !== '') {
-    update.teacherId = await validateTeacher(raw.teacherId);
+    // Re-sending the course's own teacher (an edit form posts every field) changes nothing,
+    // so it is not re-checked: editing the course name must still work if that teacher was
+    // blocked later. Only a different teacher has to be active.
+    const unchanged =
+      typeof raw.teacherId === 'string' &&
+      currentCourse.teacherId?.toString() === raw.teacherId.trim().toLowerCase();
+    if (!unchanged) update.teacherId = await validateTeacher(raw.teacherId);
   }
   if (raw.students !== undefined) {
     const students = await validateStudentIds(raw.students);
@@ -504,7 +519,62 @@ const getTeacherDashboardStatsFromDB = async (userId: string) => {
 
 
 
+// Students the admin can add to this course: active (not blocked), email verified, and not
+// enrolled yet. The same rules add-student / add-students enforce, so every listed student
+// can be added without an error. Supports ?search=&page=&limit=&sort=.
+const getAvailableStudentsFromDB = async (courseId: string, query: Record<string, unknown>) => {
+  const id = requireId(courseId, 'course ID');
+  const course = await CourseModel.findById(id).select('students').lean();
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, 'Course not found');
+  return listActiveUsers('student', course.students ?? [], query);
+};
+
+// Active (approved, not blocked), email-verified users of one role, minus excludeIds, for the
+// dashboard's Add Student / Assign Teacher / Assign Assistant dialogs.
+// Supports ?search=&page=&limit=&sort=.
+const listActiveUsers = async (
+  role: 'student' | 'teacher' | 'assistant',
+  excludeIds: unknown[],
+  query: Record<string, unknown>,
+) => {
+  const baseFilter: Record<string, unknown> = {
+    role,
+    status: 'in-progress',
+    isOtpVerified: true,
+    ...(excludeIds.length > 0 ? { _id: { $nin: excludeIds } } : {}),
+  };
+  const userQuery = new QueryBuilder(UserModel.find(baseFilter), query)
+    .search(['firstName', 'lastName', 'fullName', 'email'])
+    .filter()
+    .sort()
+    .paginate();
+  userQuery.modelQuery.select(SAFE_USER_SELECT);
+
+  const result = await userQuery.modelQuery;
+  const meta = await userQuery.countTotal();
+  return { meta, result };
+};
+
+// All active teachers, the course's current teacher included (the dialog marks it "Current").
+const getAvailableTeachersFromDB = async (courseId: string, query: Record<string, unknown>) => {
+  const id = requireId(courseId, 'course ID');
+  const course = await CourseModel.exists({ _id: id });
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, 'Course not found');
+  return listActiveUsers('teacher', [], query);
+};
+
+// Active assistants not assigned to this course yet.
+const getAvailableAssistantsFromDB = async (courseId: string, query: Record<string, unknown>) => {
+  const id = requireId(courseId, 'course ID');
+  const course = await CourseModel.findById(id).select('assistantIds').lean();
+  if (!course) throw new AppError(httpStatus.NOT_FOUND, 'Course not found');
+  return listActiveUsers('assistant', course.assistantIds ?? [], query);
+};
+
 export const CourseServices = {
+  getAvailableStudentsFromDB,
+  getAvailableTeachersFromDB,
+  getAvailableAssistantsFromDB,
   createCourseIntoDB,
   updateCourseInfoInDB,
   assignTeacherInDB,

@@ -118,7 +118,25 @@ const getTeacherDashboardStats = catchAsync(async (req, res) => {
 });
 
 
+const getAvailableStudents = catchAsync(async (req, res) => {
+  const result = await CourseServices.getAvailableStudentsFromDB(req.params.id as string, req.query);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Available students retrieved', data: result });
+});
+
+const getAvailableTeachers = catchAsync(async (req, res) => {
+  const result = await CourseServices.getAvailableTeachersFromDB(req.params.id as string, req.query);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Available teachers retrieved', data: result });
+});
+
+const getAvailableAssistants = catchAsync(async (req, res) => {
+  const result = await CourseServices.getAvailableAssistantsFromDB(req.params.id as string, req.query);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Available assistants retrieved', data: result });
+});
+
 export const CourseControllers = {
+  getAvailableStudents,
+  getAvailableTeachers,
+  getAvailableAssistants,
   createCourse,
   updateCourseInfo,
 

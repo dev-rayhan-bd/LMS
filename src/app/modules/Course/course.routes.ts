@@ -51,4 +51,10 @@ router.get(
 router.get('/my-courses', auth(USER_ROLE.teacher, USER_ROLE.assistant, USER_ROLE.student), CourseControllers.getMyCourses);
 router.get('/all', auth(USER_ROLE.superAdmin), CourseControllers.getAllCourses);
 
+// Students that can be added to this course (for the dashboard's "Add Student" dialog).
+router.get('/available-students/:id', auth(USER_ROLE.superAdmin), CourseControllers.getAvailableStudents);
+// Active, verified teachers / assistants for the Assign Teacher and Assign Assistant dialogs.
+router.get('/available-teachers/:id', auth(USER_ROLE.superAdmin), CourseControllers.getAvailableTeachers);
+router.get('/available-assistants/:id', auth(USER_ROLE.superAdmin), CourseControllers.getAvailableAssistants);
+
 export const CourseRoutes = router;

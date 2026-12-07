@@ -83,11 +83,23 @@ export const readAssistantIdsFromPayload = (
  * Checks that every ID belongs to an existing user with the `assistant` role.
  * Error messages match the original single-assistant endpoint.
  */
+/**
+ * Why an account cannot be given a course role, or null when it is active: approved
+ * (not pending), not blocked, and email verified.
+ */
+export const inactiveAccountReason = (user: { status?: string; isOtpVerified?: boolean }): string | null => {
+  if (user.status === 'blocked') return 'the account is blocked';
+  if (user.status === 'pending') return 'the account is waiting for admin approval';
+  if (user.status !== 'in-progress') return 'the account is not active';
+  if (user.isOtpVerified !== true) return 'the email address has not been verified';
+  return null;
+};
+
 export const validateAssistantUsers = async (ids: unknown[]): Promise<Types.ObjectId[]> => {
   const objectIds = uniqueObjectIds(ids, 'assistant ID');
   if (objectIds.length === 0) return objectIds;
 
-  const users = await UserModel.find({ _id: { $in: objectIds } }).select('role');
+  const users = await UserModel.find({ _id: { $in: objectIds } }).select('role status isOtpVerified fullName');
   const byId = new Map(users.map((u) => [u._id.toString(), u]));
 
   for (const oid of objectIds) {
@@ -100,6 +112,11 @@ export const validateAssistantUsers = async (ids: unknown[]): Promise<Types.Obje
         httpStatus.BAD_REQUEST,
         `The user you are trying to assign is a ${user.role}, not an assistant!`,
       );
+    }
+    const problem = inactiveAccountReason(user);
+    if (problem) {
+      const name = user.fullName ? ` (${user.fullName})` : '';
+      throw new AppError(httpStatus.BAD_REQUEST, `This assistant${name} cannot be assigned: ${problem}.`);
     }
   }
 
