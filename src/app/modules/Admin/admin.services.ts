@@ -1,13 +1,19 @@
 import { UserModel } from "../User/user.model";
 import { APP_TIMEZONE } from "../../config/timezone";
 
+// The top cards count active accounts only: email verified, approved and not blocked.
+// The same rule decides who can be put on a course, so the cards match the dashboard's
+// teacher / assistant / student pickers (pending teachers are not counted as teachers).
+const countActive = (role: string) =>
+  UserModel.countDocuments({ role, status: 'in-progress', isOtpVerified: true });
+
 const getAdminDashboardStatsFromDB = async (year: number) => {
-  
+
   const [totalTeacher, totalAssistant, totalStudent, totalParents] = await Promise.all([
-    UserModel.countDocuments({ role: 'teacher', isOtpVerified: true }),
-    UserModel.countDocuments({ role: 'assistant', isOtpVerified: true }),
-    UserModel.countDocuments({ role: 'student', isOtpVerified: true }),
-    UserModel.countDocuments({ role: 'parent', isOtpVerified: true }),
+    countActive('teacher'),
+    countActive('assistant'),
+    countActive('student'),
+    countActive('parent'),
   ]);
 
   // aggregation(Monthly Growth)
